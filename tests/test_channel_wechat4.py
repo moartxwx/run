@@ -121,6 +121,78 @@ def test_all_text_does_not_execute_unmentioned_commands():
     assert cmds[0].mentioned is False
 
 
+def test_sender_column_in_narrow_window():
+    """窄窗口(492px)下名字列在 ~23%,仍应识别出发送人。"""
+    lines = [
+        _line(115, 447, "AAA一级证批发谢总", w=112),
+        _line(128, 476, "@助教哈基米 早上好", w=117),
+    ]
+    cmds = parse_commands(lines, "助教哈基米", 492)
+    assert len(cmds) == 1
+    assert cmds[0].sender == "AAA一级证批发谢总"
+    assert cmds[0].text == "早上好"
+
+
+def test_indented_message_not_mistaken_for_sender():
+    """消息正文也可能缩进,但不在名字列(>25%),不能被当成发送人。"""
+    lines = [
+        _line(115, 60, "张三"),
+        _line(128, 90, "@助教哈基米 在吗", w=160),
+        _line(141, 120, "@张三 早上好", w=160),
+    ]
+    cmds = parse_commands(lines, "助教哈基米", 492)
+    assert len(cmds) == 1
+    assert cmds[0].sender == "张三"
+
+
+def test_sender_name_with_timestamp_between():
+    """OCR 里时间分割线可能排在名字和消息之间,不能因此丢掉发送人。"""
+    lines = [
+        _line(115, 158, "谢总", w=112),
+        _line(1, 181, "21:37", w=35),
+        _line(128, 187, "@助教哈基米 早上好", w=131),
+        _line(114, 235, "刘学聪", w=40),
+        _line(1, 246, "21:40", w=35),
+        _line(128, 264, "@助教哈基米 在吗", w=189),
+    ]
+    cmds = parse_commands(lines, "助教哈基米", 492)
+    assert [c.sender for c in cmds] == ["谢总", "刘学聪"]
+
+
+def test_stale_sender_not_reused_across_gap():
+    """中间隔了很远且没识别到名字时,不能把消息算到旧名字头上。"""
+    lines = [
+        _line(115, 100, "谢总"),
+        _line(128, 130, "@助教哈基米 第一条", w=200),
+        _line(128, 400, "@助教哈基米 第二条", w=200),
+    ]
+    cmds = parse_commands(lines, "助教哈基米", 492)
+    assert cmds[0].sender == "谢总"
+    assert cmds[1].sender == "未知"
+
+
+def test_stop_capture_clears_session():
+    """关闭通道时应停掉常驻截图会话并清空引用。"""
+    from run_bot.channel.wechat4 import Wechat4Channel
+
+    class FakeControl:
+        def __init__(self) -> None:
+            self.stopped = False
+
+        def stop(self) -> None:
+            self.stopped = True
+
+        def is_finished(self) -> bool:
+            return True
+
+    channel = Wechat4Channel()
+    control = FakeControl()
+    channel._capture_control = control
+    channel._stop_capture()
+    assert control.stopped is True
+    assert channel._capture_control is None
+
+
 def test_ignore_own_message():
     lines = [
         _line(190, 80, "@助教哈基米 帮助"),  # 右对齐 = 自己发的

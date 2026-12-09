@@ -237,27 +237,38 @@ def _looks_like_person_name(text: str) -> bool:
     return True
 
 
-def _looks_like_sender_name(lines: list[OcrLine], i: int, width: int) -> bool:
-    """根据「名字比消息略靠左 + 下一行紧跟」判断当前行是不是发送人。"""
+_SENDER_LOOKAHEAD_PX = 70   # 名字行下方多远内找消息行
+_SENDER_STALE_PX = 220      # 消息距最近名字行超过这个距离,不再沿用
+
+
+def _sender_message_y(lines: list[OcrLine], i: int, width: int) -> Optional[int]:
+    """判断当前行是不是发送人,返回其消息行的 y;不是则返回 None。
+
+    OCR 里时间分割线(21:40)可能排在名字行和消息行之间,遇到时跳过,
+    否则名字会被误判失败,导致后续消息沿用上一个人的名字。
+    """
     line = lines[i]
     text = line.text.strip()
     if not text or len(text) > 20:
-        return False
+        return None
     if text.startswith("@") or TIMESTAMP_RE.match(text) or _is_command_text(text):
-        return False
-    if not (width * 0.08 <= line.x <= width * 0.22):
-        return False
+        return None
+    # 名字列随窗口宽度变化:窄窗口下会从 ~12% 移到 ~23%,上限放宽到 25%
+    if not (width * 0.08 <= line.x <= width * 0.25):
+        return None
     for nxt in lines[i + 1:]:
         dy = nxt.y - line.y
         if dy < 5:
             continue
-        if dy > 70:
-            return False
+        if dy > _SENDER_LOOKAHEAD_PX:
+            return None
         if TIMESTAMP_RE.match(nxt.text.strip()):
-            return False
+            continue  # 时间分割线插在名字和消息之间,跳过继续找
         # 消息气泡相对名字向右缩进几个像素
-        return nxt.x >= line.x + 5 and nxt.x <= line.x + 40
-    return False
+        if line.x + 5 <= nxt.x <= line.x + 40:
+            return nxt.y
+        return None
+    return None
 
 
 def parse_commands(
@@ -281,6 +292,7 @@ def parse_commands(
     own_x = width * 0.30
     result: list[Command] = []
     last_sender = ""
+    last_sender_y = -1
     for i, line in enumerate(lines):
         text = line.text.strip()
         if not text:
@@ -293,11 +305,18 @@ def parse_commands(
             continue
         if line.x < width * 0.06:             # 头像/杂讯
             continue
-        if _looks_like_sender_name(lines, i, width):
+        sender_msg_y = _sender_message_y(lines, i, width)
+        if sender_msg_y is not None:
             last_sender = text
+            last_sender_y = sender_msg_y
             continue
         if line.y < min_y:                    # 只处理底部新消息区
             continue
+        # 距最近一次识别到的名字太远,不再沿用,避免把别人的消息算到旧名字头上
+        if last_sender and (
+            last_sender_y < 0 or line.y - last_sender_y > _SENDER_STALE_PX
+        ):
+            last_sender, last_sender_y = "", -1
 
         m = re.search(r"@\s*" + re.escape(self_name) + r"\s*", text)
         if m:
@@ -373,6 +392,14 @@ class Wechat4Channel:
         self._ocr = None
         # OCR 推理不是线程安全的:监听线程和发送线程共用一把锁
         self._ocr_lock = threading.Lock()
+        # 常驻截图会话:反复 start/stop WGC 会拖慢甚至卡住窗口渲染
+        self._capture_lock = threading.Lock()
+        self._capture = None
+        self._capture_control = None
+        self._capture_hwnd = 0
+        self._capture_ready = threading.Event()
+        self._latest_frame = None
+        self._frame_lock = threading.Lock()
         self._operator = None
         self._reply_context: Optional[Command] = None
         self._last_open_attempt = 0.0
@@ -396,6 +423,8 @@ class Wechat4Channel:
 
     def stop(self) -> None:
         self._running = False
+        with self._capture_lock:
+            self._stop_capture()
         self._send_queue.put(None)
         self._process_queue.put(None)
 
@@ -417,6 +446,7 @@ class Wechat4Channel:
         """业务/LLM 处理线程:逐条处理,不阻塞 OCR 轮询。"""
         while True:
             cmd = self._process_queue.get()
+            started = time.time()
             try:
                 if cmd is None:
                     return
@@ -424,6 +454,10 @@ class Wechat4Channel:
             except Exception:  # noqa: BLE001
                 logger.exception("处理命令失败")
             finally:
+                if cmd is not None:
+                    logger.info(
+                        "处理命令耗时 %.2fs sender=%s", time.time() - started, cmd.sender
+                    )
                 self._process_queue.task_done()
 
     def send_text(self, chat_id: str, text: str, is_group: bool) -> None:
@@ -448,6 +482,8 @@ class Wechat4Channel:
         """串行发送:一次只做一条,不阻塞 OCR 轮询线程。"""
         while True:
             job = self._send_queue.get()
+            started = time.time()
+            mention = ""
             try:
                 if job is None:
                     return
@@ -459,15 +495,11 @@ class Wechat4Channel:
                     except Exception:  # noqa: BLE001
                         logger.exception("人类化 @ 回复异常,回退纯文本")
                     logger.warning("人类化 @ 回复未完成,回退纯文本发送")
-                # 回退发送前再确认一次群名,避免把回复发到别的聊天
+                # 回退发送前再确认一次群名,避免把回复发到别的聊天。
+                # 用监听同源的 WGC 截图读标题:窗口被 VS Code 等挡住时也能读,
+                # 而全屏 ImageGrab 会截到遮挡窗口,导致标题为空、误取消发送。
                 if self._group and self._operator is not None:
-                    try:
-                        from run_bot.channel.wechat4_human import ChatView
-
-                        header = ChatView(self._operator.window).refresh().header
-                    except Exception:  # noqa: BLE001
-                        logger.exception("发送前校验目标群失败")
-                        header = ""
+                    header = self._current_header()
                     if self._group not in header:
                         logger.warning(
                             "发送前聊天不是目标群「%s」(当前「%s」),放弃发送",
@@ -486,6 +518,11 @@ class Wechat4Channel:
                         "send_failed", channel=self.name, reason=str(e)
                     )
             finally:
+                if job is not None:
+                    logger.info(
+                        "发送流程耗时 %.2fs mention=%s",
+                        time.time() - started, mention,
+                    )
                 self._send_queue.task_done()
 
     def download_image(self, image_ref: str) -> bytes:
@@ -507,6 +544,17 @@ class Wechat4Channel:
         if self._forward_all_text is not None:
             return self._forward_all_text
         return settings.bot_needs_unaddressed
+
+    def _current_header(self) -> str:
+        """用监听同源的 WGC 截图读群标题(窗口被遮挡也能读)。"""
+        if self._ocr is None:
+            return ""
+        try:
+            lines, _, _ = self._read_chat()
+            return parse_header(lines)
+        except Exception:  # noqa: BLE001
+            logger.exception("发送前读取群标题失败")
+            return ""
 
     def _header_matches(self, header: str) -> bool:
         """群名模糊匹配,避免 OCR 少量抖动就触发切群。"""
@@ -535,7 +583,8 @@ class Wechat4Channel:
                 "未安装 OCR 依赖,请执行: pip install -r requirements-wechat4.txt"
             )
             return
-        self._ocr = RapidOCR()
+        # 聊天截图都是水平文字,关闭角度分类器可省一点 OCR 时间
+        self._ocr = RapidOCR(use_cls=False)
         if settings.wechat4_human_ops:
             try:
                 from run_bot.channel.wechat4_human import HumanOperator
@@ -855,7 +904,7 @@ class Wechat4Channel:
             if not _looks_like_person_name(text):
                 continue
             # 发送人名字在头像右侧的最左列;消息正文会再向右缩进
-            if not (width * 0.10 <= line.x <= width * 0.135):
+            if not (width * 0.08 <= line.x <= width * 0.25):
                 continue
             if line.y > best_y:
                 best, best_y = text, line.y
@@ -868,7 +917,7 @@ class Wechat4Channel:
             text = line.text.strip()
             if not _looks_like_person_name(text):
                 continue
-            if not (width * 0.10 <= line.x <= width * 0.135):
+            if not (width * 0.08 <= line.x <= width * 0.25):
                 continue
             if line.y > best_y:
                 best, best_y = text, line.y
@@ -931,11 +980,12 @@ class Wechat4Channel:
     def _read_chat(self) -> tuple[list[OcrLine], int, int]:
         frame = self._grab()
         h, w = frame.shape[:2]
-        # 右侧聊天区:去掉会话列表、顶部标题栏和底部输入框
+        # 右侧聊天区:去掉会话列表、顶部标题栏和底部输入框。
+        # 底边取 81%:输入框约从 82% 开始,78% 会把贴着输入框的最后一条消息裁掉。
         x0 = int(w * 0.34)
         y0 = int(h * 0.06)
         x1 = int(w * 0.995)
-        y1 = int(h * 0.78)
+        y1 = int(h * 0.81)
         crop = frame[y0:y1, x0:x1]
         self._last_frame = frame
         self._crop_box = (x0, y0, x1, y1)
@@ -961,24 +1011,33 @@ class Wechat4Channel:
         lines.sort(key=lambda l: (l.y, l.x))
         return lines, crop.shape[1], crop.shape[0]
 
-    def _grab(self):
-        """用 Windows Graphics Capture 抓取微信窗口(被遮挡也可以,但不能最小化)。"""
-        import win32con
-        import win32gui
+    # ---------- 截图会话 ----------
+
+    def _stop_capture(self) -> None:
+        control = self._capture_control
+        self._capture_control = None
+        self._capture = None
+        self._capture_hwnd = 0
+        self._capture_ready.clear()
+        if control is None:
+            return
+        try:
+            control.stop()
+        except Exception:  # noqa: BLE001
+            logger.debug("停止截图会话失败", exc_info=True)
+            return
+        deadline = time.time() + 2.0
+        while not control.is_finished() and time.time() < deadline:
+            time.sleep(0.05)
+
+    def _start_capture(self, hwnd: int) -> None:
         from windows_capture import Frame, InternalCaptureControl, WindowsCapture
 
-        hwnd = self._hwnd or self._find_window()
-        if not hwnd:
-            raise RuntimeError("未找到微信窗口,请先登录 PC 微信并打开群聊")
-        self._hwnd = hwnd
+        self._stop_capture()
+        with self._frame_lock:
+            self._latest_frame = None
+        self._capture_ready.clear()
 
-        # WGC 对最小化窗口没有帧,自动恢复
-        if win32gui.IsIconic(hwnd):
-            logger.info("微信窗口被最小化,自动恢复以便截图")
-            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-            time.sleep(0.6)
-
-        holder: list = []
         cap = WindowsCapture(
             cursor_capture=False,
             draw_border=False,
@@ -988,26 +1047,73 @@ class Wechat4Channel:
 
         @cap.event
         def on_frame_arrived(frame: Frame, control: InternalCaptureControl):
-            holder.append(frame.convert_to_bgr().frame_buffer.copy())
-            control.stop()
+            try:
+                bgr = frame.convert_to_bgr().frame_buffer.copy()
+            except Exception:  # noqa: BLE001
+                logger.exception("截图帧转换失败")
+                return
+            with self._frame_lock:
+                self._latest_frame = bgr
+            self._capture_ready.set()
 
         @cap.event
         def on_closed():
-            pass
+            logger.info("微信窗口截图会话已关闭")
+            self._capture_ready.set()  # 唤醒等待者,由 _grab 重建
 
-        control = cap.start_free_threaded()
-        deadline = time.time() + 5.0
-        while time.time() < deadline and not control.is_finished():
-            if holder:
-                break
-            time.sleep(0.05)
-        if not holder:
-            try:
-                control.stop()
-            except Exception:
-                pass
-            raise RuntimeError("截图失败(微信窗口已关闭或不可见)")
-        return holder[0]
+        self._capture = cap
+        self._capture_hwnd = hwnd
+        self._capture_control = cap.start_free_threaded()
+        logger.info("已建立常驻截图会话 hwnd=%s", hwnd)
+
+    def _frame_copy(self):
+        with self._frame_lock:
+            return None if self._latest_frame is None else self._latest_frame.copy()
+
+    def _grab(self):
+        """用常驻 WGC 会话抓取微信窗口最新帧(被遮挡也可以)。"""
+        import win32con
+        import win32gui
+
+        with self._capture_lock:
+            hwnd = self._find_window()
+            if not hwnd:
+                raise RuntimeError("未找到微信窗口,请先登录 PC 微信并打开群聊")
+            self._hwnd = hwnd
+
+            # WGC 对最小化/隐藏到托盘的窗口没有帧,自动恢复并重建会话
+            restored = False
+            if win32gui.IsIconic(hwnd) or not win32gui.IsWindowVisible(hwnd):
+                logger.info("微信窗口被最小化或隐藏,自动恢复以便截图")
+                win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+                time.sleep(0.6)
+                restored = True
+
+            if (
+                restored
+                or self._capture_control is None
+                or self._capture_hwnd != hwnd
+                or self._capture_control.is_finished()
+            ):
+                self._start_capture(hwnd)
+
+            if not self._capture_ready.wait(timeout=2.0):
+                logger.warning("截图会话 2 秒内没有帧,重建")
+                self._start_capture(hwnd)
+                if not self._capture_ready.wait(timeout=2.0):
+                    self._stop_capture()
+                    raise RuntimeError("截图失败(捕获会话没有帧)")
+
+            frame = self._frame_copy()
+            if frame is None:
+                # 会话刚关闭(比如窗口被隐藏):重建一次
+                self._start_capture(hwnd)
+                if not self._capture_ready.wait(timeout=2.0):
+                    raise RuntimeError("截图失败(没有可用帧)")
+                frame = self._frame_copy()
+            if frame is None:
+                raise RuntimeError("截图失败(没有可用帧)")
+            return frame
 
     # ---------- 模拟键鼠发送 ----------
 

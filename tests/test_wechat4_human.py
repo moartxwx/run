@@ -32,6 +32,31 @@ def test_pick_sender_anchor_returns_none_for_unknown_sender():
     assert pick_sender_anchor(lines, (0, 0, 582, 543), "王五") is None
 
 
+def test_pick_sender_anchor_narrow_window():
+    """窄窗口下名字列在 ~23%,人类化 @ 仍应找到头像。"""
+    lines = [
+        _line(115, 447, "AAA一级证批发谢总", w=112),
+        _line(128, 476, "@助教哈基米 早上好", w=117),
+    ]
+    anchor = pick_sender_anchor(
+        lines, (0, 0, 492, 563), "AAA一级证批发谢总", near_y=476
+    )
+    assert anchor is not None
+    assert anchor.message_y == 476
+    assert anchor.avatar == (82, 460)  # 115-33, 447+13
+
+
+def test_pick_sender_anchor_with_timestamp_between():
+    lines = [
+        _line(115, 158, "谢总"),
+        _line(1, 181, "21:37"),
+        _line(128, 187, "@助教哈基米 早上好"),
+    ]
+    anchor = pick_sender_anchor(lines, (0, 0, 492, 563), "谢总", near_y=187)
+    assert anchor is not None
+    assert anchor.message_y == 187
+
+
 def test_pick_menu_item_chooses_nearest_match():
     near = _line(846, 644, "@张三", w=152, h=16)
     far = _line(1200, 1200, "@远处的人", w=100, h=16)

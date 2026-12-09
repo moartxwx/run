@@ -28,7 +28,7 @@ from run_bot.config import settings
 logger = logging.getLogger(__name__)
 
 # 相对微信窗口矩形的比例
-CHAT_RATIOS = (0.34, 0.06, 0.995, 0.78)
+CHAT_RATIOS = (0.34, 0.06, 0.995, 0.81)  # 底边 81%:再高会裁掉贴着输入框的最后一条消息
 SIDEBAR_RATIOS = (0.03, 0.08, 0.34, 0.98)
 INPUT_RATIOS = (0.34, 0.81, 0.995, 0.99)
 
@@ -98,7 +98,7 @@ def _message_line_below(lines: Sequence[OcrLine], index: int) -> Optional[OcrLin
         if dy > 70:
             return None
         if TIMESTAMP_RE.match(nxt.text.strip()):
-            return None
+            continue  # 时间分割线可能插在名字和消息之间
         if name.x + 5 <= nxt.x <= name.x + 40:
             return nxt
         return None
@@ -111,7 +111,8 @@ def _is_sender_name(
     """名字在聊天区左侧、下面紧跟缩进 5~40px 的消息。"""
     line = lines[index]
     rel_x = line.x - x0
-    if not (width * 0.08 <= rel_x <= width * 0.22):
+    # 名字列随窗口宽度变化:窄窗口下会从 ~12% 移到 ~23%,上限放宽到 25%
+    if not (width * 0.08 <= rel_x <= width * 0.25):
         return False
     text = line.text.strip()
     if not text or len(text) > 20:
@@ -203,7 +204,7 @@ def _ocr(channel):
     if channel._ocr is None:
         from rapidocr_onnxruntime import RapidOCR
 
-        channel._ocr = RapidOCR()
+        channel._ocr = RapidOCR(use_cls=False)
     return channel._ocr
 
 
@@ -479,8 +480,8 @@ class HumanOperator:
                     return False
 
         with self.window.topmost():
-            if self._input_has_text():
-                self.clear_input()
+            # 专用小号:直接清空输入框,省掉一次整块输入区 OCR(约 1.3s)
+            self.clear_input()
             target = None
             for attempt in range(3):
                 view = ChatView(self.window).refresh()
@@ -525,10 +526,13 @@ class HumanOperator:
 
     def clear_input(self) -> None:
         import pyautogui
+        import win32gui
 
         if not self.window.ensure():
             return
-        self.window.foreground()
+        # 已在 topmost() 里切过前台时不重复强制前台(每次约 0.4s)
+        if win32gui.GetForegroundWindow() != self.window.hwnd:
+            self.window.foreground()
         l, t, r, b = self.window.rect()
         x, y = l + int((r - l) * 0.66), t + int((b - t) * 0.84)
         pyautogui.click(x, y)
