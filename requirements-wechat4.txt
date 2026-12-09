@@ -1,0 +1,8 @@
+# 微信 4.x 截图 OCR 通道(实验性 RPA,仅 Windows)
+# 不依赖微信 UI 自动化树,也不需要 Hook;窗口需保持运行且未最小化。
+-r requirements.txt
+windows-capture>=2.0.1
+rapidocr_onnxruntime>=1.4.4
+pyautogui>=0.9.54
+pyperclip>=1.8
+pywin32>=308

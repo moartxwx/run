@@ -1,0 +1,61 @@
+"""人类化操作层的纯逻辑:头像定位、菜单项选择、@ 拆分。"""
+
+from __future__ import annotations
+
+from run_bot.channel.wechat4_human import (
+    OcrLine,
+    pick_menu_item,
+    pick_sender_anchor,
+    split_mention,
+)
+
+
+def _line(x: int, y: int, text: str, w: int = 100, h: int = 18) -> OcrLine:
+    return OcrLine(x=x, y=y, w=w, h=h, text=text)
+
+
+def test_pick_sender_anchor_uses_name_line_and_avatar_offset():
+    lines = [
+        _line(67, 60, "张三"),
+        _line(79, 90, "@助教哈基米 统计"),
+        _line(67, 160, "李四"),
+        _line(79, 190, "打卡"),
+    ]
+    anchor = pick_sender_anchor(lines, (0, 0, 582, 543), "张三", near_y=90)
+    assert anchor is not None
+    assert anchor.message_y == 90
+    assert anchor.avatar == (34, 73)  # 67-33, 60+13
+
+
+def test_pick_sender_anchor_returns_none_for_unknown_sender():
+    lines = [_line(67, 60, "张三"), _line(79, 90, "@助教哈基米 统计")]
+    assert pick_sender_anchor(lines, (0, 0, 582, 543), "王五") is None
+
+
+def test_pick_menu_item_chooses_nearest_match():
+    near = _line(846, 644, "@张三", w=152, h=16)
+    far = _line(1200, 1200, "@远处的人", w=100, h=16)
+    item = pick_menu_item(
+        [far, near], (815, 625), lambda t: t.strip().startswith("@")
+    )
+    assert item is near
+
+
+def test_pick_menu_item_ignores_non_matching():
+    item = pick_menu_item(
+        [_line(846, 644, "拍一拍", w=46)], (815, 625),
+        lambda t: t.strip().startswith("@"),
+    )
+    assert item is None
+
+
+def test_split_mention_prefers_current_sender():
+    assert split_mention("@张三 你好\n第二行", "张三") == ("张三", "你好\n第二行")
+
+
+def test_split_mention_falls_back_to_prefix():
+    assert split_mention("@张三 你好", "") == ("张三", "你好")
+
+
+def test_split_mention_plain_text():
+    assert split_mention("普通回复", "张三") == ("", "普通回复")

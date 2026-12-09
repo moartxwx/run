@@ -1,0 +1,218 @@
+"""微信 4.x 截图通道:OCR 行解析单测(不依赖微信/网络)。"""
+
+from run_bot.channel.wechat4 import (
+    ImageBubble,
+    OcrLine,
+    Wechat4Channel,
+    _bubble_has_number_text,
+    _looks_like_person_name,
+    parse_commands,
+    parse_header,
+)
+
+WIDTH = 577  # 聊天区裁剪宽度
+
+
+def _line(x, y, text, w=80, h=16):
+    return OcrLine(x=x, y=y, w=w, h=h, text=text, score=0.95)
+
+
+def test_parse_at_command_with_sender():
+    lines = [
+        _line(16, 0, "江财田径队(94)", w=102),      # 标题,忽略
+        _line(270, 46, "18:04", w=27),              # 时间,忽略
+        _line(70, 103, "AAA一级证批发谢总", w=112),  # 发送人
+        _line(84, 134, "@助教哈基米帮助", w=116),    # 命令
+        _line(190, 230, "跑步打卡机器人使用说明", w=174),  # 自己的回复,忽略
+    ]
+    cmds = parse_commands(lines, "助教哈基米", WIDTH)
+    assert len(cmds) == 1
+    assert cmds[0].sender == "AAA一级证批发谢总"
+    assert cmds[0].text == "帮助"
+
+
+def test_parse_multiple_commands():
+    lines = [
+        _line(70, 50, "刘学聪"),
+        _line(84, 80, "@助教哈基米 统计"),
+        _line(70, 180, "张三"),
+        _line(84, 210, "@助教哈基米 排行 本月"),
+    ]
+    cmds = parse_commands(lines, "助教哈基米", WIDTH)
+    assert [(c.sender, c.text) for c in cmds] == [
+        ("刘学聪", "统计"),
+        ("张三", "排行 本月"),
+    ]
+
+
+def test_ignore_without_at_when_at_only():
+    lines = [
+        _line(70, 50, "张三"),
+        _line(84, 80, "统计"),
+    ]
+    assert parse_commands(lines, "助教哈基米", WIDTH, at_only=True) == []
+
+
+def test_casual_chat_at_is_forwarded():
+    lines = [
+        _line(70, 50, "张三"),
+        _line(84, 80, "@助教哈基米 今天练什么", w=180),
+    ]
+    cmds = parse_commands(lines, "助教哈基米", WIDTH)
+    assert len(cmds) == 1
+    assert cmds[0].sender == "张三"
+    assert cmds[0].text == "今天练什么"
+
+
+def test_bare_at_is_forwarded_with_empty_text():
+    lines = [_line(84, 80, "@助教哈基米", w=90)]
+    cmds = parse_commands(lines, "助教哈基米", WIDTH)
+    assert len(cmds) == 1
+    assert cmds[0].text == ""
+
+
+def test_command_without_at_when_not_at_only():
+    lines = [
+        _line(70, 50, "张三"),
+        _line(84, 80, "统计"),
+    ]
+    cmds = parse_commands(lines, "助教哈基米", WIDTH, at_only=False)
+    assert len(cmds) == 1
+    assert cmds[0].text == "统计"
+
+
+def test_all_text_forwards_unmentioned_message():
+    """开了触发词/接话/复读后,未 @ 的群文字也交给 Bot(mentioned=False)。"""
+    lines = [
+        _line(70, 50, "张三"),
+        _line(84, 80, "今天跑了10公里", w=160),
+    ]
+    cmds = parse_commands(
+        lines, "助教哈基米", WIDTH, at_only=True, all_text=True
+    )
+    assert len(cmds) == 1
+    assert cmds[0].text == "今天跑了10公里"
+    assert cmds[0].mentioned is False
+
+
+def test_all_text_keeps_at_messages_mentioned():
+    lines = [
+        _line(70, 50, "张三"),
+        _line(84, 80, "@助教哈基米 在吗", w=160),
+    ]
+    cmds = parse_commands(
+        lines, "助教哈基米", WIDTH, at_only=True, all_text=True
+    )
+    assert len(cmds) == 1
+    assert cmds[0].text == "在吗"
+    assert cmds[0].mentioned is True
+
+
+def test_all_text_does_not_execute_unmentioned_commands():
+    """at_only 下不带 @ 的「统计」只作为普通消息交给 Bot,不算被叫。"""
+    lines = [
+        _line(70, 50, "张三"),
+        _line(84, 80, "统计"),
+    ]
+    cmds = parse_commands(
+        lines, "助教哈基米", WIDTH, at_only=True, all_text=True
+    )
+    assert len(cmds) == 1
+    assert cmds[0].mentioned is False
+
+
+def test_ignore_own_message():
+    lines = [
+        _line(190, 80, "@助教哈基米 帮助"),  # 右对齐 = 自己发的
+    ]
+    assert parse_commands(lines, "助教哈基米", WIDTH) == []
+
+
+def test_ignore_timestamp_and_header():
+    lines = [
+        _line(16, 0, "江财田径队(94)"),
+        _line(270, 46, "18:04"),
+        _line(270, 120, "17:59"),
+    ]
+    assert parse_commands(lines, "助教哈基米", WIDTH) == []
+
+
+def test_parse_header_strips_count():
+    lines = [
+        _line(16, 0, "江财田径队(94)", w=102),
+        _line(270, 46, "18:04", w=27),
+    ]
+    assert parse_header(lines) == "江财田径队"
+
+
+def test_person_name_filter_rejects_image_text():
+    assert _looks_like_person_name("AAA一级证批发谢总")
+    assert _looks_like_person_name("刘学聪")
+    assert not _looks_like_person_name("10,050")
+    assert not _looks_like_person_name("配速 3'56\"")
+    assert not _looks_like_person_name("华为运动健康")
+    assert not _looks_like_person_name("2026-12-07")
+
+
+def test_image_sender_prefers_name_over_number():
+    ch = Wechat4Channel(group="江财田径队", self_name="助教哈基米")
+    lines = [
+        _line(71, 180, "AAA一级证批发谢总", w=111),
+        _line(74, 224, "10,050", w=41),
+    ]
+    bubble = ImageBubble(x=46, y=178, w=139, h=268)
+    assert ch._find_image_sender(lines, bubble, WIDTH) == "AAA一级证批发谢总"
+
+
+def test_image_sender_unknown_when_only_numbers():
+    ch = Wechat4Channel(group="江财田径队", self_name="助教哈基米")
+    lines = [_line(74, 224, "10,050", w=41)]
+    bubble = ImageBubble(x=46, y=178, w=139, h=268)
+    assert ch._find_image_sender(lines, bubble, WIDTH) == "未知"
+
+
+def test_bubble_number_text_filter():
+    bubble = ImageBubble(x=46, y=178, w=139, h=268)
+    # 图片内部有数字文字 → 运动截图
+    assert _bubble_has_number_text([_line(74, 355, "10,050")], bubble)
+    # 只有表情/贴纸,没有文字 → 跳过
+    assert not _bubble_has_number_text([], bubble)
+    # 顶部发送人名字里的数字不算图片内容
+    assert not _bubble_has_number_text([_line(70, 180, "爱生活6")], bubble)
+
+
+def test_dedup_is_position_and_timestamp_independent():
+    """机器人回复让聊天上滚后,y 和时间线都会变,同一条命令不能重复派发。"""
+    from run_bot.channel.wechat4 import Command
+
+    ch = Wechat4Channel()
+    cmd1 = Command(
+        sender="张三", text="@助教哈基米 你好",
+        line=_line(84, 120, "@助教哈基米 你好"), timestamp="21:55",
+    )
+    cmd2 = Command(
+        sender="张三", text="@助教哈基米  你好",
+        line=_line(84, 480, "@助教哈基米  你好"), timestamp="",
+    )
+    now = 1000.0
+    assert ch._is_duplicate(cmd1, now) is False
+    ch._mark_seen(cmd1, now)
+    assert ch._is_duplicate(cmd2, now + 10) is True
+
+
+def test_dedup_fuzzy_ocr_variation():
+    """OCR 认错一个字时,10 秒内也按同一条命令处理。"""
+    from run_bot.channel.wechat4 import Command
+
+    ch = Wechat4Channel()
+    cmd1 = Command(
+        sender="张三", text="@助教哈基米 帮我生成一下训练计划",
+        line=_line(84, 120, "@助教哈基米 帮我生成一下训练计划"),
+    )
+    cmd2 = Command(
+        sender="张三", text="@助教哈基米 帮我生成一下训练汁划",
+        line=_line(84, 480, "@助教哈基米 帮我生成一下训练汁划"),
+    )
+    now = 1000.0
+    ch._mark_seen(cmd1, now)
+    assert ch._is_duplicate(cmd2, now + 3) is True
