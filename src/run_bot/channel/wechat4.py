@@ -1073,7 +1073,7 @@ class Wechat4Channel:
         for k in expired:
             self._seen_image_hashes.pop(k, None)
         return any(
-            ih.hamming(dhash, other) <= settings.image_dedup_hamming
+            ih.hamming(dhash, other) <= settings.wechat4_image_dedup_hamming
             for other in self._seen_image_hashes
         )
 

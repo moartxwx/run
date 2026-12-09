@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     wechat4_image_dir: str = "data/wechat4_images"  # 截取的图片气泡保存目录
     wechat4_image_min_w: int = 100       # 图片气泡最小宽度(过滤头像 36px/表情 50px)
     wechat4_image_min_h: int = 100       # 图片气泡最小高度
+    # 截图通道的图片气泡去重阈值:同一气泡两次裁剪可能差 5~8 位,过严会重复回复
+    wechat4_image_dedup_hamming: int = 8
     # 人类化操作:右击发送人头像 -> 选「@」 -> 输入 -> 发送;失败自动回退纯文本
     wechat4_human_ops: bool = True
     wechat4_menu_delay: float = 0.35     # 右击头像后等菜单弹出

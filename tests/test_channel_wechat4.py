@@ -173,6 +173,25 @@ def test_stale_sender_not_reused_across_gap():
     assert cmds[1].sender == "未知"
 
 
+def test_image_dedup_tolerates_crop_jitter(monkeypatch):
+    """同一图片气泡裁剪差 6 位时仍应算重复,避免第二张图再回一次。"""
+    from run_bot.config import settings
+
+    monkeypatch.setattr(settings, "wechat4_image_dedup_hamming", 8)
+    ch = Wechat4Channel()
+    ch._mark_image_hash("50c6dad9d8d2d2d9", 1000.0)
+    assert ch._image_hash_seen("50c6caf9d8faf2d1", 1001.0) is True
+
+
+def test_image_dedup_keeps_different_images(monkeypatch):
+    from run_bot.config import settings
+
+    monkeypatch.setattr(settings, "wechat4_image_dedup_hamming", 8)
+    ch = Wechat4Channel()
+    ch._mark_image_hash("50c6dad9d8d2d2d9", 1000.0)
+    assert ch._image_hash_seen("8dc09490c8ac3480", 1001.0) is False
+
+
 def test_stop_capture_clears_session():
     """关闭通道时应停掉常驻截图会话并清空引用。"""
     from run_bot.channel.wechat4 import Wechat4Channel
