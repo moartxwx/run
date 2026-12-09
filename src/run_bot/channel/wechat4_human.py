@@ -630,14 +630,28 @@ class HumanOperator:
                 return False
 
             item = target.item
-            pyautogui.click(item.cx, item.cy)
-            # 菜单是临时窗口,点击后句柄会失效;只重试输入框 OCR,
-            # 不再向已关闭的菜单窗口补发消息(否则 ScreenToClient 1400)。
             mentioned = False
-            for _ in range(3):
-                time.sleep(settings.wechat4_mention_delay)
-                if self._input_has_mention():
-                    mentioned = True
+            for mention_attempt in range(2):
+                if mention_attempt > 0:
+                    # 这一次 @ 没插进去:清空输入,重新右击头像、重新找菜单项再点
+                    self.menu.close()
+                    self.clear_input()
+                    pyautogui.rightClick(*anchor.avatar)
+                    time.sleep(settings.wechat4_menu_delay)
+                    target = self.menu.locate(anchor.avatar)
+                    if target is None:
+                        break
+                    item = target.item
+                logger.info("菜单项: %r", item.text)
+                pyautogui.click(item.cx, item.cy)
+                # 菜单是临时窗口,点击后句柄会失效;只重试输入框 OCR,
+                # 不再向已关闭的菜单窗口补发消息(否则 ScreenToClient 1400)。
+                for _ in range(4):
+                    time.sleep(settings.wechat4_mention_delay)
+                    if self._input_has_mention():
+                        mentioned = True
+                        break
+                if mentioned:
                     break
             if not mentioned:
                 logger.warning("点击 @ 后输入框没有出现 @%s,取消发送", sender)

@@ -301,6 +301,9 @@ def _sender_message_y(lines: list[OcrLine], i: int, width: int) -> Optional[int]
         return None
     if text.startswith("@") or TIMESTAMP_RE.match(text) or _is_command_text(text):
         return None
+    # 引用消息块常显示成「许博涵: 原消息」,不是发送人名字行
+    if ":" in text or "：" in text:
+        return None
     # 名字列随窗口宽度变化:窄窗口下会从 ~12% 移到 ~23%,上限放宽到 25%
     if not (width * 0.08 <= line.x <= width * 0.25):
         return None

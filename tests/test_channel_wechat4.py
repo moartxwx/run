@@ -293,6 +293,20 @@ def test_dedup_is_position_and_timestamp_independent():
     assert ch._is_duplicate(cmd2, now + 10) is True
 
 
+def test_quote_line_not_treated_as_sender():
+    """引用块「许博涵: 原消息」不能被当成发送人,否则 @ 会认错人。"""
+    lines = [
+        _line(115, 100, "刘学聪", w=40),
+        _line(115, 130, "许博涵: 太阳毒都来了", w=200),
+        _line(115, 160, "刘学聪", w=40),
+        _line(128, 190, "@助教哈基米 南昌今天14:00中长跑怎么训练", w=300),
+    ]
+    cmds = parse_commands(lines, "助教哈基米", 492)
+    assert len(cmds) == 1
+    assert cmds[0].sender == "刘学聪"
+    assert "南昌今天14:00" in cmds[0].text
+
+
 def test_canonical_sender_normalizes_dash_variants():
     from run_bot.channel.wechat4 import _canonical_sender
 
