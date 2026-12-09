@@ -272,6 +272,25 @@ def test_dedup_is_position_and_timestamp_independent():
     assert ch._is_duplicate(cmd2, now + 10) is True
 
 
+def test_dedup_sender_name_ocr_jitter():
+    """同一条消息的名字被 OCR 读成 671/6,不能当成两个人各回一次。"""
+    from run_bot.channel.wechat4 import Command
+
+    ch = Wechat4Channel()
+    cmd1 = Command(
+        sender="671", text="@助教哈基米 在吗",
+        line=_line(84, 120, "@助教哈基米 在吗"),
+    )
+    cmd2 = Command(
+        sender="6", text="@助教哈基米 在吗",
+        line=_line(84, 480, "@助教哈基米 在吗"),
+    )
+    now = 1000.0
+    assert ch._is_duplicate(cmd1, now) is False
+    ch._mark_seen(cmd1, now)
+    assert ch._is_duplicate(cmd2, now + 5) is True
+
+
 def test_dedup_fuzzy_ocr_variation():
     """OCR 认错一个字时,10 秒内也按同一条命令处理。"""
     from run_bot.channel.wechat4 import Command

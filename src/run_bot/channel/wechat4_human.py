@@ -372,12 +372,14 @@ class ContextMenu:
 
     def locate(self, click: tuple[int, int]) -> Optional[MenuTarget]:
         """返回 @ 菜单项(屏幕坐标)及菜单窗口 hwnd。"""
+        import numpy as np
         from PIL import ImageGrab
 
         hwnd, rect = self.popup(click)
         if hwnd:
-            img = ImageGrab.grab(bbox=rect)
-            result, _ = _run_ocr(self.window.channel, img[:, :, ::-1])
+            # ImageGrab 返回 PIL Image,OCR 需要 numpy 数组;直接切片会 TypeError
+            img = np.array(ImageGrab.grab(bbox=rect))[:, :, ::-1]
+            result, _ = _run_ocr(self.window.channel, img)
             lines = sorted(
                 (_line_from_item(item, (rect[0], rect[1])) for item in result or []),
                 key=lambda l: (l.y, l.x),

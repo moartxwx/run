@@ -752,7 +752,19 @@ class Wechat4Channel:
         sender = self._norm_text(cmd.sender)
         text = self._norm_text(cmd.text)
         for other_sender, other_text, seen in self._recent_cmds:
-            if now - seen > 10 or other_sender != sender:
+            if now - seen > 10:
+                continue
+            # 名字 OCR 可能抖动(如“671”读成“6”),别把它当成另一个发送人
+            same_sender = (
+                other_sender == sender
+                or (
+                    sender
+                    and other_sender
+                    and (sender in other_sender or other_sender in sender)
+                )
+                or SequenceMatcher(None, sender, other_sender).ratio() >= 0.6
+            )
+            if not same_sender:
                 continue
             if SequenceMatcher(None, text, other_text).ratio() >= 0.9:
                 return True

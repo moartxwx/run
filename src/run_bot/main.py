@@ -58,7 +58,15 @@ if settings.log_file:
     file_handler.setFormatter(
         logging.Formatter("%(asctime)s %(levelname)s [%(name)s] %(message)s")
     )
-    logging.getLogger().addHandler(file_handler)
+    root = logging.getLogger()
+    target = str(log_path.resolve())
+    # `python -m run_bot.main` 会被导入两次(__main__ 与 run_bot.main),避免重复 print
+    if not any(
+        isinstance(h, RotatingFileHandler)
+        and getattr(h, "baseFilename", "") == target
+        for h in root.handlers
+    ):
+        root.addHandler(file_handler)
 
 _scheduler: ReportScheduler | None = None
 
