@@ -1,16 +1,17 @@
 # 🏃 跑步打卡机器人
 
-在微信群里 **@机器人** 发送文字或运动 App 截图,自动识别并记录跑步数据,支持个人统计、群排行榜、连续打卡天数、每日汇总与周报。
+在微信群里发送运动 App 截图,自动识别并**只记录距离**,支持个人统计、群排行榜、连续打卡、跑者档案、每日汇总与周报。企业微信/个人微信群里需要 @机器人;微信 4.x 截图通道可以直接发图。
 
-- 技术栈:Python 3.12 · FastAPI · SQLAlchemy(MySQL)· 通道可插拔 · OpenAI 兼容 LLM(默认 **deepseek-v4-flash**)
-- 设计文档:[docs/design.md](docs/design.md) | 企业微信部署:[docs/deploy.md](docs/deploy.md) | 个人微信小号:[docs/wechat-personal.md](docs/wechat-personal.md)
+- 技术栈:Python 3.12 · FastAPI · SQLAlchemy(MySQL / SQLite)· 通道可插拔 · OpenAI 兼容 LLM(默认 **deepseek-v4-flash**)
+- 人设与训练知识:[docs/哈基米.md](docs/哈基米.md) | 设计文档:[docs/design.md](docs/design.md) | 企业微信部署:[docs/deploy.md](docs/deploy.md) | 个人微信小号:[docs/wechat-personal.md](docs/wechat-personal.md)
 
-## 两种接入方式
+## 三种接入方式
 
 | 通道 | 适用场景 | 说明 |
 |---|---|---|
-| **企业微信**(默认,`CHANNEL=wecom`) | 企业/组织内部的跑步群 | 官方 API、稳定合规,通过回调接入 |
-| **个人微信小号**(`CHANNEL=wechat`) | 普通个人微信群(亲友群) | WeChatFerry 本机注入,免费但**非官方、有封号风险**,仅限小号使用 |
+| **企业微信**(默认,`CHANNEL=wecom`) | 企业/组织内部的跑步群 | 官方 API、稳定合规,通过回调接入;群内需 @机器人 |
+| **微信 4.x 截图**(`CHANNEL=wechat4`) | 普通个人微信群,PC 微信 4.x | 截图 + OCR + 模拟键鼠,实验性;无需注入客户端,但依赖窗口/布局/分辨率,属于非官方自动化 |
+| **个人微信小号**(`CHANNEL=wechat`) | 普通个人微信群,PC 微信 3.9.12.x | WeChatFerry 本机注入,免费但**非官方、有封号风险**,仅限小号使用 |
 
 业务逻辑、数据库、统计与去重完全共用,改 `.env` 的 `CHANNEL` 即可切换。
 
@@ -18,7 +19,7 @@
 
 | 命令/消息 | 说明 |
 |---|---|
-| 直接发送运动截图 | 识别并**只记录距离**(不记时长/配速),附本周距离分析 |
+| 发送运动 App 截图 | 识别并**只记录距离**(不记时长/配速),附本周距离分析;`wechat4` 直接发图,`wecom`/`wechat` 群内需 @机器人 |
 | `修改 6公里` | 修正当天最后一条的距离 |
 | `删除` / `删除 昨天` | 删除当天/昨天最后一条 |
 | `统计` | 个人累计 / 本周 / 本月距离 + 连续天数 |
@@ -32,12 +33,14 @@
 
 规则:同一天可多次打卡(分别记录);同一张截图只算一次(dHash 感知去重);非运动截图不回复;企业微信回调重试自动幂等。
 
+> 群聊里命令默认需要 @机器人;`wechat4` 可通过 `TRIGGER_WORDS` 增加触发词。私聊直接发命令即可。
+
 ### 记录员增强
 
 - **只记距离**:打卡只记录距离,不记时长/配速;回执附本周距离、周增幅/休息日等简短分析。
 - **跑者档案**:`档案` 自动汇总累计/本周/本月、连续天数、近四周跑量、最长单次;训练计划会带上这份档案。
 - **非运动图忽略**:发来的图片不是运动记录截图时直接忽略,不回复。
-- **去重**:发送人 + 文本在时间窗内只处理一次,与聊天滚动位置无关;OCR 轻微抖动做模糊去重。
+- **去重**:发送人 + 文本在时间窗内只处理一次,与聊天滚动位置无关;`wechat4` 通道还会用**头像直方图**区分同名/OCR 读错的发送人(`6` 与 `671` 不会被合并)。
 - **事件日志**:每条消息为什么记了/没记(低置信度、重复图、代打卡、解析失败、发送失败)都写入 `message_events`。
 - **异常提醒**:低置信度会说明把握程度并提示重发;代打卡会明确指出这张图已被谁记录。
 - **修改留痕**:`修改`/`删除` 会写 `checkin_audits`,保留原值、新值和原始指令,删记录也不丢。
@@ -111,10 +114,30 @@ python scripts/show_chime_prompt.py                                        # 预
 
 `CHANNEL=wechat4` 时默认开启 `WECHAT4_HUMAN_OPS=true`:回复不再直接粘贴「@名字」,
 而是全屏识别微信窗口 → 定位发送人头像 → 右击头像 → 选「@」→ 输入正文 → 回车。
-认不出头像/菜单时自动回退到原来的纯文本前缀发送。
+发送前会用**昵称 + 头像直方图**核对目标:同名或 OCR 读错时不会 @ 错人;认不出头像/菜单才回退纯文本。
 
 > 如果觉得回复慢,在 `.env` 设 `WECHAT4_HUMAN_OPS=false`:改为直接发送「@名字 内容」纯文本,
 > 省掉头像定位、右键菜单、输入框等多轮 OCR,通常快 3~5 秒;代价是对方收不到真正的 @ 通知。
+
+### 微信 4.x 截图通道配置
+
+```ini
+CHANNEL=wechat4
+WECHAT4_GROUP=你的跑步群
+WECHAT4_SELF_NAME=助教哈基米
+WECHAT4_AT_ONLY=true
+WECHAT4_HUMAN_OPS=true
+# 同一图片气泡两次裁剪的 dHash 容忍度(1~64);太小会把一张图回两次
+WECHAT4_IMAGE_DEDUP_HAMMING=8
+```
+
+```bash
+pip install -r requirements-wechat4.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+```
+
+运行期间保持 PC 微信登录、目标群聊天窗口打开。截图通道使用常驻的 Windows Graphics Capture,
+窗口被其他窗口遮挡也可以;最小化/隐藏到托盘时会自动恢复。群消息默认必须 @机器人(或 `TRIGGER_WORDS`)，
+图片打卡不需要 @。
 
 先用演示脚本在**自己的终端**里验证(默认干跑,不发送):
 
@@ -126,7 +149,7 @@ python scripts/human_ops_demo.py --group 江财田径队 --sender 张三 --text 
 
 ## 快速开始(本地)
 
-> 以下按默认的企业微信通道说明。个人微信小号模式见 [docs/wechat-personal.md](docs/wechat-personal.md)。
+> 以下按默认的企业微信通道说明。微信 4.x 截图通道见上方的配置;WeChatFerry 小号模式见 [docs/wechat-personal.md](docs/wechat-personal.md)。
 
 ### 1. 环境准备
 
@@ -138,8 +161,10 @@ python -m venv .venv
 .venv\Scripts\activate          # Windows
 pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
 
-# 仅个人微信模式需要:
+# 仅 WeChatFerry 小号模式需要:
 # pip install -r requirements-wechat.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+# 仅微信 4.x 截图通道需要:
+# pip install -r requirements-wechat4.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
 ```
 
 ### 2. 配置
@@ -152,7 +177,7 @@ copy .env.example .env
 
 | 变量 | 获取位置 |
 |---|---|
-| `CHANNEL` | `wecom`(企业微信,默认)或 `wechat`(个人微信小号) |
+| `CHANNEL` | `wecom`(企业微信,默认)、`wechat4`(微信 4.x 截图)或 `wechat`(个人微信小号) |
 | `WECOM_CORP_ID` | 企业微信管理后台 → 我的企业 → 企业信息(底部) |
 | `WECOM_AGENT_ID` / `WECOM_SECRET` | 应用管理 → 自建应用 → 应用详情 |
 | `WECOM_TOKEN` / `WECOM_ENCODING_AES_KEY` | 应用详情 → 接收消息 → API 接收消息(自己随机生成) |
@@ -169,7 +194,7 @@ GRANT ALL PRIVILEGES ON run_checkin.* TO 'runbot'@'localhost';
 FLUSH PRIVILEGES;
 ```
 
-> 没有 MySQL 想先跑通?把 `DATABASE_URL=sqlite+pysqlite:///./data/run.db` 即可(代码会自动建目录外的库文件,需先建 `data` 目录)。生产仍建议 MySQL。
+> 没有 MySQL 想先跑通?把 `DATABASE_URL=sqlite+pysqlite:///./data/run.db` 即可(代码会自动创建 `data` 目录、库文件和 WAL)。生产仍建议 MySQL。
 
 ### 3. 加密自检(可选但推荐)
 
@@ -210,15 +235,16 @@ python scripts/simulate_wecom.py --text "统计" --user zhangsan --chat wrTESTGR
 ```
 src/run_bot/
 ├── config.py              # 配置(.env)
-├── main.py                # 应用入口(按 CHANNEL 组装通道)
-├── channel/               # 通道抽象:base 协议 + wecom + wechat(WeChatFerry)
+├── main.py                # 应用入口(按 CHANNEL 组装通道、日志落盘)
+├── channel/               # base 协议 + wecom + wechat(WeChatFerry)
+│                          # + wechat4(截图 OCR) + wechat4_human(拟人 @)
 ├── wecom/                 # 企业微信:加解密、消息模型、API 客户端、回调路由
-├── llm/                   # LLM:客户端、提示词、结果校验(防幻觉)
-├── core/                  # 数据库、模型、打卡业务、统计、截图哈希
-└── bot/                   # 命令路由、幂等、回复文案、定时任务
+├── llm/                   # LLM:客户端、提示词(含接话评分)、结果校验(防幻觉)
+├── core/                  # 数据库、模型、打卡业务、统计、截图/头像哈希
+└── bot/                   # 命令路由、幂等、回复文案、发送管线、触发/接话/复读、定时任务
 tests/                     # pytest 单测(SQLite 内存库,不依赖网络/微信)
-scripts/                   # 本地联调与自检脚本
-docs/                      # 设计文档、部署手册、个人微信手册
+scripts/                   # 自检、模拟回调、截图/解析诊断、提示词预览
+docs/                      # 设计、部署、人设与训练知识、Diana 行为参考、个人微信手册
 ```
 
 ## 测试
@@ -227,7 +253,7 @@ docs/                      # 设计文档、部署手册、个人微信手册
 .venv\Scripts\python -m pytest -q
 ```
 
-覆盖:加解密双向往返、**与独立实现 wechatpy 的互操作**、回调协议、LLM 结果校验、dHash 去重(含 JPEG 重压缩)、多次打卡/幂等、命令路由、**两种通道的消息映射与 @/白名单过滤**、统计与 streak 算法(109 个用例,SQLite 内存库,不依赖网络/MySQL/微信客户端)。
+覆盖:加解密双向往返、**与独立实现 wechatpy 的互操作**、回调协议、LLM 结果校验、dHash/头像直方图、多次打卡/幂等、命令路由、**三种通道的消息映射与 @/白名单过滤**、发送管线、触发/接话/随机复读、SQLite 连接池与轻量迁移、消息重试兜底、定时任务跳过私聊虚拟群、统计与 streak 算法(当前 **209 个用例**,SQLite 内存库,不依赖网络/MySQL/微信客户端)。
 
 互操作测试需要额外装开发依赖(可选):
 
@@ -254,12 +280,13 @@ python scripts/show_recorder_log.py --events 50 --audits 20
 | 群里 @机器人 没反应 | 查看服务日志是否收到消息;确认应用已加入该群、成员在应用可见范围内 |
 | 回复发送失败(errmsg 含 ip) | 将出口 IP 加入应用「企业可信 IP」 |
 | 截图识别失败 | 若默认模型不支持图片输入,在 `.env` 配置 `LLM_MODEL_VISION` + `LLM_VISION_BASE_URL` + `LLM_VISION_API_KEY` 指向视觉模型 |
-| 打卡数据识别错了 | 数据校验层会拦截明显错误;仍识别错时,可 @机器人 重新说明(当前版本按新记录计入,后续版本支持删除) |
-| 想用普通个人微信群 | 切换 `CHANNEL=wechat`,按 [docs/wechat-personal.md](docs/wechat-personal.md) 配置 WeChatFerry(小号、有封号风险) |
+| 打卡数据识别错了 | 用 `修改 6公里` 改当天最后一条,或用 `删除` / `删除 昨天` 删除;截图尽量只截带里程的那一屏 |
+| 想用普通个人微信群 | 微信 4.x 用 `CHANNEL=wechat4`(截图 OCR,见上方配置);微信 3.9.12.x 可用 `CHANNEL=wechat`,按 [docs/wechat-personal.md](docs/wechat-personal.md) 配置 WeChatFerry(小号、有封号风险) |
+| 微信 4.x 没反应/回复慢 | 看 `data/bot.log`;保持微信登录、目标群窗口打开;群内需 @机器人或配置 `TRIGGER_WORDS`;想更快可设 `WECHAT4_HUMAN_OPS=false` |
 
 ## 安全说明
 
 - 密钥只放在 `.env`(已在 `.gitignore` 排除),不要提交仓库;
 - 企业微信回调强制验签 + AES 解密 + corp_id 校验,伪造请求返回 403;
 - 所有消息按 msg_id 幂等,平台重投不会重复打卡;
-- 个人微信模式为非官方方案,存在封号风险,仅建议小号使用,并保持低频、只服务熟人小群。
+- 个人微信模式(WeChatFerry)与微信 4.x 截图通道都是非官方自动化,存在账号被限制/封禁的风险,仅建议小号使用,并保持低频、只服务熟人小群。
