@@ -10,10 +10,9 @@ import io
 from PIL import Image
 
 
-def dhash(image_bytes: bytes) -> str:
-    """计算 64 位 dHash,返回 16 位十六进制字符串。"""
-    img = Image.open(io.BytesIO(image_bytes)).convert("L")
-    img = img.resize((9, 8), Image.LANCZOS)
+def dhash_image(img: Image.Image) -> str:
+    """对 PIL 图像计算 64 位 dHash,返回 16 位十六进制字符串。"""
+    img = img.convert("L").resize((9, 8), Image.LANCZOS)
     pixels = list(img.tobytes())  # L 模式下每字节即一个像素,9*8=72 个
     bits = []
     for row in range(8):
@@ -23,6 +22,11 @@ def dhash(image_bytes: bytes) -> str:
     for bit in bits:
         value = (value << 1) | int(bit)
     return f"{value:016x}"
+
+
+def dhash(image_bytes: bytes) -> str:
+    """计算 64 位 dHash,返回 16 位十六进制字符串。"""
+    return dhash_image(Image.open(io.BytesIO(image_bytes)))
 
 
 def hamming(hash_a: str, hash_b: str) -> int:

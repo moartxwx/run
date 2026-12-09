@@ -11,6 +11,8 @@ from run_bot.channel.wechat4 import (
 )
 
 WIDTH = 577  # 聊天区裁剪宽度
+HIST_A = (1.0,) + (0.0,) * 95
+HIST_B = (0.0, 1.0) + (0.0,) * 94
 
 
 def _line(x, y, text, w=80, h=16):
@@ -272,23 +274,73 @@ def test_dedup_is_position_and_timestamp_independent():
     assert ch._is_duplicate(cmd2, now + 10) is True
 
 
-def test_dedup_sender_name_ocr_jitter():
-    """同一条消息的名字被 OCR 读成 671/6,不能当成两个人各回一次。"""
+def test_dedup_same_avatar_different_name():
+    """头像相同、文本相同:名字被 OCR 读错,仍算同一条消息。"""
     from run_bot.channel.wechat4 import Command
 
     ch = Wechat4Channel()
     cmd1 = Command(
         sender="671", text="@助教哈基米 在吗",
         line=_line(84, 120, "@助教哈基米 在吗"),
+        avatar_hist=HIST_A,
     )
     cmd2 = Command(
         sender="6", text="@助教哈基米 在吗",
         line=_line(84, 480, "@助教哈基米 在吗"),
+        avatar_hist=HIST_A,
     )
     now = 1000.0
     assert ch._is_duplicate(cmd1, now) is False
     ch._mark_seen(cmd1, now)
     assert ch._is_duplicate(cmd2, now + 5) is True
+
+
+def test_distinct_avatars_same_text_not_deduped():
+    """6 和 671 是不同的人:头像不同,同样文本也要各自处理。"""
+    from run_bot.channel.wechat4 import Command
+
+    ch = Wechat4Channel()
+    cmd1 = Command(
+        sender="6", text="@助教哈基米 在吗",
+        line=_line(84, 120, "@助教哈基米 在吗"),
+        avatar_hist=HIST_A,
+    )
+    cmd2 = Command(
+        sender="671", text="@助教哈基米 在吗",
+        line=_line(84, 480, "@助教哈基米 在吗"),
+        avatar_hist=HIST_B,
+    )
+    now = 1000.0
+    ch._mark_seen(cmd1, now)
+    assert ch._is_duplicate(cmd2, now + 5) is False
+
+
+def test_avatar_hist_from_frame():
+    import numpy as np
+
+    from run_bot.channel.wechat4 import _avatar_hist, _hist_similarity
+
+    frame = np.zeros((120, 120, 3), dtype=np.uint8)
+    frame[40:80, 40:80] = (0, 0, 200)
+    hist = _avatar_hist(frame, 60, 60)
+    assert hist is not None and len(hist) == 96
+    assert _hist_similarity(hist, hist) > 0.999
+
+
+def test_resolve_sender_by_avatar_vote():
+    """头像相同、昵称投票占多数时,纠正 OCR 读错的名字;不同头像不合并。"""
+    from run_bot.channel.wechat4 import Command
+
+    ch = Wechat4Channel()
+    ch._avatar_profiles.append((HIST_A, {"671": 2}))
+
+    cmd = Command(sender="6", text="在吗", line=_line(84, 120, "在吗"), avatar_hist=HIST_A)
+    ch._resolve_sender(cmd)
+    assert cmd.sender == "671"
+
+    other = Command(sender="6", text="在吗", line=_line(84, 160, "在吗"), avatar_hist=HIST_B)
+    ch._resolve_sender(other)
+    assert other.sender == "6"
 
 
 def test_dedup_fuzzy_ocr_variation():

@@ -87,6 +87,8 @@ class Command:
     line: OcrLine
     timestamp: str = ""
     mentioned: bool = True
+    sender_line: Optional[OcrLine] = None   # 名字行,用于截取头像
+    avatar_hist: Optional[tuple[float, ...]] = None  # 发送人头像颜色直方图
 
 
 @dataclass
@@ -239,6 +241,45 @@ def _looks_like_person_name(text: str) -> bool:
 
 _SENDER_LOOKAHEAD_PX = 70   # 名字行下方多远内找消息行
 _SENDER_STALE_PX = 220      # 消息距最近名字行超过这个距离,不再沿用
+_AVATAR_DX = 33             # 名字行 -> 头像中心
+_AVATAR_DY = 13
+_AVATAR_SIM_THRESHOLD = 0.95  # 头像颜色直方图相似度阈值
+
+
+def _avatar_hist(frame, cx: int, cy: int) -> Optional[tuple[float, ...]]:
+    """截取头像,返回 HSV 颜色直方图(L2 归一化);失败返回 None。
+
+    直方图对裁剪位置的小幅抖动不敏感(实测同一头像偏移 2~4px 相似度仍 >0.98),
+    比逐像素 dHash 更适合做头像身份判断。
+    """
+    import cv2
+
+    h, w = frame.shape[:2]
+    x1, y1 = max(0, cx - 20), max(0, cy - 20)
+    x2, y2 = min(w, cx + 20), min(h, cy + 20)
+    if x2 - x1 < 16 or y2 - y1 < 16:
+        return None
+    crop = frame[y1:y2, x1:x2]
+    try:
+        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        hist = cv2.calcHist([hsv], [0, 1], None, [12, 8], [0, 180, 0, 256])
+        cv2.normalize(hist, hist)
+        return tuple(float(v) for v in hist.flatten())
+    except Exception:  # noqa: BLE001
+        logger.debug("头像直方图计算失败", exc_info=True)
+        return None
+
+
+def _hist_similarity(a: tuple[float, ...], b: tuple[float, ...]) -> float:
+    """两个 L2 归一化直方图的相关系数(-1~1)。"""
+    import numpy as np
+
+    va = np.asarray(a, dtype=np.float64)
+    vb = np.asarray(b, dtype=np.float64)
+    va = va - va.mean()
+    vb = vb - vb.mean()
+    denom = float(np.linalg.norm(va) * np.linalg.norm(vb)) or 1.0
+    return float(va.dot(vb) / denom)
 
 
 def _sender_message_y(lines: list[OcrLine], i: int, width: int) -> Optional[int]:
@@ -293,6 +334,7 @@ def parse_commands(
     result: list[Command] = []
     last_sender = ""
     last_sender_y = -1
+    last_sender_line: Optional[OcrLine] = None
     for i, line in enumerate(lines):
         text = line.text.strip()
         if not text:
@@ -309,6 +351,7 @@ def parse_commands(
         if sender_msg_y is not None:
             last_sender = text
             last_sender_y = sender_msg_y
+            last_sender_line = line
             continue
         if line.y < min_y:                    # 只处理底部新消息区
             continue
@@ -317,6 +360,7 @@ def parse_commands(
             last_sender_y < 0 or line.y - last_sender_y > _SENDER_STALE_PX
         ):
             last_sender, last_sender_y = "", -1
+            last_sender_line = None
 
         m = re.search(r"@\s*" + re.escape(self_name) + r"\s*", text)
         if m:
@@ -336,6 +380,7 @@ def parse_commands(
                 line=line,
                 timestamp=_nearest_timestamp(lines, line.y, width),
                 mentioned=mentioned,
+                sender_line=last_sender_line,
             )
         )
     return result
@@ -380,8 +425,12 @@ class Wechat4Channel:
         self._last_header = ""
         # 命令签名 -> 最近处理时间;去重不再依赖屏幕位置(回复会让消息上滚)
         self._seen_sig: dict[str, float] = {}
-        # 最近命令的归一化文本,用于 OCR 轻微抖动时的模糊去重
-        self._recent_cmds: list[tuple[str, str, float]] = []
+        # 最近命令的归一化文本 + 发送人头像直方图,用于 OCR 抖动时的模糊去重
+        self._recent_cmds: list[
+            tuple[str, str, Optional[tuple[float, ...]], float]
+        ] = []
+        # 头像直方图 -> 昵称投票,用于纠正 OCR 读错的名字
+        self._avatar_profiles: list[tuple[tuple[float, ...], dict[str, int]]] = []
         # 图片 dHash -> 处理时间,全局去重(同一张截图被重复检测/换马甲)
         self._seen_image_hashes: dict[str, float] = {}
         self._last_image_at = 0.0
@@ -552,6 +601,44 @@ class Wechat4Channel:
             return self._forward_all_text
         return settings.bot_needs_unaddressed
 
+    def _attach_avatar_histograms(self, commands: list[Command]) -> None:
+        """用名字行旁边的头像算颜色直方图,身份判断不只看昵称。"""
+        frame = self._last_frame
+        if frame is None:
+            return
+        x0, y0 = self._crop_box[0], self._crop_box[1]
+        for cmd in commands:
+            if cmd.sender_line is None:
+                continue
+            cx = x0 + cmd.sender_line.x - _AVATAR_DX
+            cy = y0 + cmd.sender_line.y + _AVATAR_DY
+            cmd.avatar_hist = _avatar_hist(frame, cx, cy)
+            if cmd.avatar_hist is not None:
+                self._resolve_sender(cmd)
+
+    def _resolve_sender(self, cmd: Command) -> None:
+        """头像直方图 + 昵称投票:纠正 OCR 读错的名字,但不同头像不合并。"""
+        hist = cmd.avatar_hist
+        if hist is None or not cmd.sender or cmd.sender == "未知":
+            return
+        best_idx = -1
+        best_sim = 0.0
+        for idx, (other_hist, _names) in enumerate(self._avatar_profiles):
+            sim = _hist_similarity(hist, other_hist)
+            if sim > best_sim:
+                best_idx, best_sim = idx, sim
+        if best_idx < 0 or best_sim < _AVATAR_SIM_THRESHOLD:
+            self._avatar_profiles.append((hist, {cmd.sender: 1}))
+            if len(self._avatar_profiles) > 200:
+                self._avatar_profiles = self._avatar_profiles[-200:]
+            return
+        names = self._avatar_profiles[best_idx][1]
+        names[cmd.sender] = names.get(cmd.sender, 0) + 1
+        name, count = max(names.items(), key=lambda kv: kv[1])
+        if name != cmd.sender and count >= 2:
+            logger.info("头像识别纠正发送人: %s -> %s", cmd.sender, name)
+            cmd.sender = name
+
     def _current_header(self) -> str:
         """用监听同源的 WGC 截图读群标题(窗口被遮挡也能读)。"""
         if self._ocr is None:
@@ -680,6 +767,7 @@ class Wechat4Channel:
                     lines, self._self_name, width, at_only=self._at_only,
                     min_y=min_y, all_text=self._listens_all(),
                 )
+                self._attach_avatar_histograms(commands)
                 now = time.time()
                 if not self._baseline_done:
                     # 启动时把已有命令记为已处理,避免回复历史消息
@@ -751,23 +839,25 @@ class Wechat4Channel:
 
         sender = self._norm_text(cmd.sender)
         text = self._norm_text(cmd.text)
-        for other_sender, other_text, seen in self._recent_cmds:
+        for other_sender, other_text, other_hist, seen in self._recent_cmds:
             if now - seen > 10:
                 continue
-            # 名字 OCR 可能抖动(如“671”读成“6”),别把它当成另一个发送人
-            same_sender = (
-                other_sender == sender
-                or (
-                    sender
-                    and other_sender
-                    and (sender in other_sender or other_sender in sender)
-                )
-                or SequenceMatcher(None, sender, other_sender).ratio() >= 0.6
-            )
-            if not same_sender:
+            if SequenceMatcher(None, text, other_text).ratio() < 0.9:
                 continue
-            if SequenceMatcher(None, text, other_text).ratio() >= 0.9:
+            # 昵称相同直接算重复;昵称被 OCR 读错时,用头像确认是不是同一个人。
+            # 6 和 671 是两个真实成员,头像不同,不会被合并。
+            if other_sender == sender:
                 return True
+            if cmd.avatar_hist and other_hist:
+                if (
+                    _hist_similarity(cmd.avatar_hist, other_hist)
+                    >= _AVATAR_SIM_THRESHOLD
+                ):
+                    logger.info(
+                        "同头像同文本,按重复消息丢弃 sender=%s/%s",
+                        cmd.sender, other_sender,
+                    )
+                    return True
 
         if len(self._seen_sig) > 500:
             ttl = settings.wechat4_dedup_seconds
@@ -779,7 +869,12 @@ class Wechat4Channel:
     def _mark_seen(self, cmd: Command, now: float) -> None:
         self._seen_sig[self._signature(cmd)] = now
         self._recent_cmds.append(
-            (self._norm_text(cmd.sender), self._norm_text(cmd.text), now)
+            (
+                self._norm_text(cmd.sender),
+                self._norm_text(cmd.text),
+                cmd.avatar_hist,
+                now,
+            )
         )
         if len(self._recent_cmds) > 50:
             del self._recent_cmds[:-50]
