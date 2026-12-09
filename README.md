@@ -235,6 +235,17 @@ docs/                      # 设计文档、部署手册、个人微信手册
 pip install -r requirements-dev.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
 ```
 
+## 日志与操作记录
+
+- 运行日志:控制台 + `data/bot.log`(5MB 轮转,保留 3 份),记录收消息、发送、超时、异常等。
+- 消息事件:数据库 `message_events`(为什么记/没记、发送失败原因等)与 `processed_msgs`(幂等)。
+- 查看事件与修改留痕:
+
+```bash
+python scripts/show_recorder_log.py
+python scripts/show_recorder_log.py --events 50 --audits 20
+```
+
 ## 常见问题
 
 | 问题 | 处理 |

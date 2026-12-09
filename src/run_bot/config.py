@@ -154,6 +154,7 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8000
     log_level: str = "INFO"
+    log_file: str = "data/bot.log"  # 运行日志文件(相对项目根目录;留空只输出控制台)
 
 
 settings = Settings()

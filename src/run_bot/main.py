@@ -43,6 +43,23 @@ logging.basicConfig(
 )
 logger = logging.getLogger("run_bot")
 
+# 控制台之外再写一份轮转日志,便于事后查看机器人操作记录
+if settings.log_file:
+    from logging.handlers import RotatingFileHandler
+    from pathlib import Path
+
+    log_path = Path(settings.log_file)
+    if not log_path.is_absolute():
+        log_path = Path(__file__).resolve().parents[2] / log_path
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    file_handler = RotatingFileHandler(
+        log_path, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"
+    )
+    file_handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s [%(name)s] %(message)s")
+    )
+    logging.getLogger().addHandler(file_handler)
+
 _scheduler: ReportScheduler | None = None
 
 
