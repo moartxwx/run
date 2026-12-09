@@ -99,13 +99,7 @@ class LLMClient:
             persona=persona_loader.load_persona(),
             profile=profile,
         )
-        messages = [{"role": "system", "content": system_prompt}]
-        for who, content in (history or [])[-8:]:
-            messages.append({
-                "role": "user" if who == "user" else "assistant",
-                "content": content,
-            })
-        messages.append({"role": "user", "content": text})
+        messages = _chat_messages(system_prompt, history, text, user_name)
         try:
             resp = self._text_client().chat.completions.create(
                 model=self.model_chat,
@@ -158,6 +152,24 @@ class LLMClient:
                 raise LLMError(f"LLM 调用失败: {e}") from e
         content = (resp.choices[0].message.content or "").strip()
         return _extract_json(content)
+
+
+def _chat_messages(
+    system_prompt: str,
+    history: Optional[list[tuple[str, str]]],
+    text: str,
+    user_name: str = "",
+) -> list[dict]:
+    """拼聊天消息;当前用户消息也带名字前缀,避免和群历史里的其他人串台。"""
+    messages = [{"role": "system", "content": system_prompt}]
+    for who, content in (history or [])[-8:]:
+        messages.append({
+            "role": "user" if who == "user" else "assistant",
+            "content": content,
+        })
+    current = f"{user_name}:{text}" if user_name else text
+    messages.append({"role": "user", "content": current})
+    return messages
 
 
 def _plain_text(text: str) -> str:

@@ -22,6 +22,13 @@ def test_build_chat_system_with_persona():
     assert "张三" in system
     assert "不要编造任何打卡记录" in system
     assert "80% 轻松跑" in system
+    assert "不要混用" in system
+
+
+def test_chat_system_disambiguates_current_sender():
+    system = prompts.build_chat_system("许博涵", "你是哈基米。")
+    assert "当前这条消息来自群成员「许博涵」" in system
+    assert "我是谁" in system
 
 
 def test_build_chat_system_fallback_without_persona():

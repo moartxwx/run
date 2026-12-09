@@ -76,7 +76,11 @@ CHAT_FORMAT_RULES = (
     "ACSM 指南 / 80/20 极化训练 / Jack Daniels 跑步方程式 / 中国田协跑步课堂。"
 )
 
-CHAT_NAME_LINE = "对方是群成员「{name}」,回复开头先称呼对方。"
+CHAT_NAME_LINE = (
+    "当前这条消息来自群成员「{name}」。回复开头先称呼对方,称呼以「{name}」为准;"
+    "历史里出现的其他名字是别的群友,不要混用。"
+    "被问「我是谁」时,回答当前发送人的群昵称「{name}」。"
+)
 
 DEFAULT_CHAT_SYSTEM = (
     f"{CHAT_HEAD}{CHAT_DATA_RULES}\n{CHAT_TRAINING_RULES}{CHAT_FORMAT_RULES}"
