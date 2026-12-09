@@ -243,6 +243,13 @@ _SENDER_LOOKAHEAD_PX = 70   # 名字行下方多远内找消息行
 _SENDER_STALE_PX = 220      # 消息距最近名字行超过这个距离,不再沿用
 _AVATAR_DX = 33             # 名字行 -> 头像中心
 _AVATAR_DY = 13
+_DASH_VARIANTS_RE = re.compile(r"[—–－]")
+
+
+def _canonical_sender(name: str) -> str:
+    """昵称里的长横线/短横线统一成 '-',避免 OCR 变体被当成不同人。"""
+    name = re.sub(r"\s+", " ", (name or "").strip())
+    return _DASH_VARIANTS_RE.sub("-", name)
 _AVATAR_SIM_THRESHOLD = 0.95  # 头像颜色直方图相似度阈值
 
 
@@ -375,7 +382,7 @@ def parse_commands(
             continue
         result.append(
             Command(
-                sender=last_sender or "未知",
+                sender=_canonical_sender(last_sender or "未知"),
                 text=payload,
                 line=line,
                 timestamp=_nearest_timestamp(lines, line.y, width),
@@ -570,7 +577,18 @@ class Wechat4Channel:
                         )
                         continue
                 try:
-                    self._send_via_keyboard(fallback)
+                    # 焦点被抢/粘贴失败时重试一次;发送前会 ctrl+a 清空,不会重复贴
+                    for attempt in range(2):
+                        try:
+                            self._send_via_keyboard(fallback)
+                            break
+                        except Exception as e:  # noqa: BLE001
+                            logger.warning(
+                                "回退发送失败(第 %d/2 次): %s", attempt + 1, e
+                            )
+                            if attempt == 1:
+                                raise
+                            time.sleep(0.5)
                 except Exception as e:  # noqa: BLE001
                     logger.exception("wechat4 发送失败")
                     record_event(
@@ -819,8 +837,9 @@ class Wechat4Channel:
 
     @staticmethod
     def _norm_text(value: str) -> str:
-        """去掉空白和常见标点,避免 OCR 抖动导致签名变化。"""
-        return re.sub(r"[\s，,。.!！?？:：;；]+", "", value or "")
+        """去掉空白和常见标点,并把横线变体归一,避免 OCR 抖动导致签名变化。"""
+        value = _DASH_VARIANTS_RE.sub("-", value or "")
+        return re.sub(r"[\s，,。.!！?？:：;；]+", "", value)
 
     def _signature(self, cmd: Command) -> str:
         # 只用「发送人 + 文字」:时间分割线和屏幕位置都会随聊天滚动变化,

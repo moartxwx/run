@@ -380,6 +380,40 @@ class ChatView:
     def find_sender(self, sender: str, near_y: Optional[int] = None) -> Optional[SenderAnchor]:
         return pick_sender_anchor(self.lines, self.chat_rect, sender, near_y)
 
+    def find_anchor_by_avatar(self, expected) -> Optional[SenderAnchor]:
+        """不看昵称,按头像直方图在所有名字行里找最相似的人。
+
+        用于昵称被 OCR 读成 -/— 变体、或同名成员并存时,直接以头像为准。
+        """
+        if expected is None or self.screen is None:
+            return None
+        x0, _, x1, _ = self.chat_rect
+        width = x1 - x0
+        best: Optional[SenderAnchor] = None
+        best_sim = 0.0
+        for i, line in enumerate(self.lines):
+            if not _is_sender_name(self.lines, i, x0, width):
+                continue
+            msg = _message_line_below(self.lines, i)
+            if msg is None:
+                continue
+            avatar = (line.x - AVATAR_DX, line.y + AVATAR_DY)
+            sim = _avatar_similarity(self.screen, avatar[0], avatar[1], expected)
+            if sim > best_sim:
+                best_sim = sim
+                best = SenderAnchor(
+                    name=line.text.strip(),
+                    name_y=line.y,
+                    message_y=msg.y,
+                    avatar=avatar,
+                )
+        if best is not None and best_sim >= 0.95:
+            logger.info(
+                "头像定位发送人: 匹配=%s 相似度=%.2f", best.name, best_sim
+            )
+            return best
+        return None
+
     def input_lines(self) -> list[str]:
         screen = self.window.screen()
         x0, y0, x1, y1 = _rect_from_ratios(self.window_rect, INPUT_RATIOS)
@@ -554,7 +588,12 @@ class HumanOperator:
             for attempt in range(3):
                 if attempt > 0:
                     view = ChatView(self.window).refresh()
-                anchor = view.find_sender(sender, near_y)
+                anchor = None
+                if expected_hist is not None:
+                    # 优先按头像找人:昵称的 -/— 变体、同名成员都不会找错
+                    anchor = view.find_anchor_by_avatar(expected_hist)
+                if anchor is None:
+                    anchor = view.find_sender(sender, near_y)
                 if anchor is None:
                     logger.info("第 %d 次未找到发送人「%s」", attempt + 1, sender)
                     time.sleep(0.2)

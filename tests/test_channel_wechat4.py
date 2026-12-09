@@ -293,6 +293,34 @@ def test_dedup_is_position_and_timestamp_independent():
     assert ch._is_duplicate(cmd2, now + 10) is True
 
 
+def test_canonical_sender_normalizes_dash_variants():
+    from run_bot.channel.wechat4 import _canonical_sender
+
+    assert _canonical_sender("AAA—级证批发谢总") == "AAA-级证批发谢总"
+    assert _canonical_sender("AAA-级证批发谢总") == "AAA-级证批发谢总"
+
+
+def test_dedup_dash_variant_same_message():
+    """昵称的长横线/短横线变体不能把同一条消息变成两次回复。"""
+    from run_bot.channel.wechat4 import Command
+
+    ch = Wechat4Channel()
+    cmd1 = Command(
+        sender="AAA—级证批发谢总", text="@助教哈基米 傻子",
+        line=_line(84, 120, "@助教哈基米 傻子"),
+        avatar_hist=HIST_A,
+    )
+    cmd2 = Command(
+        sender="AAA-级证批发谢总", text="@助教哈基米 傻子",
+        line=_line(84, 480, "@助教哈基米 傻子"),
+        avatar_hist=HIST_A,
+    )
+    now = 1000.0
+    assert ch._is_duplicate(cmd1, now) is False
+    ch._mark_seen(cmd1, now)
+    assert ch._is_duplicate(cmd2, now + 5) is True
+
+
 def test_dedup_same_avatar_different_name():
     """头像相同、文本相同:名字被 OCR 读错,仍算同一条消息。"""
     from run_bot.channel.wechat4 import Command

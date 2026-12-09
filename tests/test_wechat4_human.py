@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from run_bot.channel.wechat4_human import (
+    ChatView,
     OcrLine,
     pick_menu_item,
     pick_sender_anchor,
@@ -82,6 +83,32 @@ def test_longer_name_partial_fallback():
     anchor = pick_sender_anchor(lines, (0, 0, 582, 543), "谢总")
     assert anchor is not None
     assert anchor.name == "AAA一级证批发谢总"
+
+
+def test_find_anchor_by_avatar_ignores_name_variant():
+    """昵称被 OCR 读成长横线/短横线变体时,按头像仍能找到正确的人。"""
+    import cv2
+    import numpy as np
+
+    screen = np.zeros((250, 500, 3), dtype=np.uint8)
+    screen[50:90, 50:90] = (0, 0, 200)
+    hsv = cv2.cvtColor(screen[50:90, 50:90], cv2.COLOR_BGR2HSV)
+    hist = cv2.calcHist([hsv], [0, 1], None, [12, 8], [0, 180, 0, 256])
+    cv2.normalize(hist, hist)
+    expected = tuple(float(v) for v in hist.flatten())
+
+    view = ChatView.__new__(ChatView)
+    view.screen = screen
+    view.chat_rect = (0, 0, 500, 250)
+    view.window_rect = (0, 0, 500, 250)
+    view.lines = [
+        OcrLine(x=103, y=57, w=80, h=16, text="AAA—级证批发谢总"),
+        OcrLine(x=115, y=87, w=160, h=18, text="消息"),
+    ]
+    anchor = view.find_anchor_by_avatar(expected)
+    assert anchor is not None
+    assert anchor.avatar == (70, 70)       # 103-33, 57+13
+    assert anchor.message_y == 87
 
 
 def test_avatar_similarity_same_and_different():
