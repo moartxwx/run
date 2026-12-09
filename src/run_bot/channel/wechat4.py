@@ -496,10 +496,17 @@ class Wechat4Channel:
                         logger.exception("人类化 @ 回复异常,回退纯文本")
                     logger.warning("人类化 @ 回复未完成,回退纯文本发送")
                 # 回退发送前再确认一次群名,避免把回复发到别的聊天。
-                # 用监听同源的 WGC 截图读标题:窗口被 VS Code 等挡住时也能读,
-                # 而全屏 ImageGrab 会截到遮挡窗口,导致标题为空、误取消发送。
+                # 必须用当前屏幕(置顶后 ImageGrab)重读:常驻截图的“最新帧”
+                # 可能还是用户切走前的旧画面,拿它判断会把回复发到错误聊天。
                 if self._group and self._operator is not None:
-                    header = self._current_header()
+                    try:
+                        from run_bot.channel.wechat4_human import ChatView
+
+                        with self._operator.window.topmost():
+                            header = ChatView(self._operator.window).refresh().header
+                    except Exception:  # noqa: BLE001
+                        logger.exception("发送前校验目标群失败")
+                        header = ""
                     if self._group not in header:
                         logger.warning(
                             "发送前聊天不是目标群「%s」(当前「%s」),放弃发送",

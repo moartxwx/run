@@ -464,27 +464,32 @@ class HumanOperator:
             return False
         import pyautogui
 
-        # 回复前确认还在目标群,避免把 @ 发到别的聊天。
-        # 监听线程刚读过标题时直接信任,省掉一次全量 OCR。
         group = getattr(self.channel, "_group", "")
-        last_header = getattr(self.channel, "_last_header", "") or ""
-        if group and group not in last_header:
+        with self.window.topmost():
+            # 发送前用当前屏幕确认聊天没被切走;切走了先切回目标群,失败就取消
             view = ChatView(self.window).refresh()
-            if group not in view.header:
-                logger.info(
-                    "回复前当前聊天是「%s」,先切回目标群「%s」",
+            if group and group not in view.header:
+                logger.warning(
+                    "回复前当前聊天是「%s」,切回目标群「%s」",
                     view.header or "(空)", group,
                 )
                 if not self.open_chat(group):
-                    logger.warning("回复前未能切回目标群「%s」,取消回复", group)
+                    logger.warning("未能切回目标群「%s」,取消回复", group)
+                    return False
+                view = ChatView(self.window).refresh()
+                if group not in view.header:
+                    logger.warning(
+                        "切回后聊天仍不是目标群「%s」,取消回复",
+                        view.header or "(空)",
+                    )
                     return False
 
-        with self.window.topmost():
             # 专用小号:直接清空输入框,省掉一次整块输入区 OCR(约 1.3s)
             self.clear_input()
             target = None
             for attempt in range(3):
-                view = ChatView(self.window).refresh()
+                if attempt > 0:
+                    view = ChatView(self.window).refresh()
                 anchor = view.find_sender(sender, near_y)
                 if anchor is None:
                     logger.info("第 %d 次未找到发送人「%s」", attempt + 1, sender)
