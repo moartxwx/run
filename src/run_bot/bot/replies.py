@@ -19,6 +19,8 @@ UNKNOWN_TEXT = """这条我没接住喵
 - 「统计」「排行」「连续」「档案」查数据
 - 「帮助」看完整说明"""
 
+ERROR_TEXT = "这条我处理到一半卡住了,可能没处理完整。稍后再发一次,或者直接发张运动截图试试喵"
+
 
 def render_personal_stats(name: str, stats: dict, streak_now: int, streak_longest: int) -> str:
     lines = [f"{name} 的跑步统计来啦"]

@@ -11,6 +11,7 @@ from dataclasses import replace
 from datetime import timedelta
 from typing import Optional
 
+from sqlalchemy import delete
 from sqlalchemy.exc import IntegrityError
 
 from run_bot.bot import replies
@@ -85,6 +86,8 @@ class Bot:
         self.channel = channel
         self.service = service
         self.send_options = send_options or SendOptions.from_settings()
+        self.message_max_attempts = max(1, settings.message_max_attempts)
+        self.message_retry_backoff = max(0, settings.message_retry_backoff_ms) / 1000.0
         # 群聊行为:触发词 / 随机复读 / 接话(默认全关,配置后生效)
         self.trigger = trigger or TriggerMatcher(TriggerOptions.from_settings())
         self.repeat = repeat or RepeatTracker(RepeatOptions.from_settings())
@@ -121,22 +124,52 @@ class Bot:
                 chat_id=msg.chat_id, sender_id=msg.sender_id, reason="Bot 幂等闸口",
             )
             return
-        try:
-            routed = self._prepare(msg)
-        except Exception as e:  # noqa: BLE001 - 兜底,避免线程崩溃无日志
-            logger.exception(
-                "处理消息异常 channel=%s msg_id=%s type=%s",
-                msg.channel, msg.msg_id, msg.msg_type,
-            )
-            record_event(
-                "error", msg_id=msg.msg_id, channel=msg.channel,
-                chat_id=msg.chat_id, sender_id=msg.sender_id, reason=repr(e),
-            )
+        routed = None
+        last_error: Exception | None = None
+        for attempt in range(1, self.message_max_attempts + 1):
+            try:
+                routed = self._prepare(msg)
+                last_error = None
+                break
+            except Exception as e:  # noqa: BLE001 - 兜底,避免线程崩溃无日志
+                last_error = e
+                logger.exception(
+                    "处理消息异常(第 %d/%d 次) channel=%s msg_id=%s type=%s",
+                    attempt, self.message_max_attempts,
+                    msg.channel, msg.msg_id, msg.msg_type,
+                )
+                record_event(
+                    "error", msg_id=msg.msg_id, channel=msg.channel,
+                    chat_id=msg.chat_id, sender_id=msg.sender_id,
+                    reason=f"第 {attempt} 次: {e!r}"[:300],
+                    detail={
+                        "attempt": attempt,
+                        "max_attempts": self.message_max_attempts,
+                    },
+                )
+                if attempt < self.message_max_attempts:
+                    time.sleep(self.message_retry_backoff)
+
+        if last_error is not None:
+            # 重试用尽:释放幂等标记,允许同一条消息被重放;并给人设化提示
+            self._release_processed(msg.msg_id)
+            self._send_texts(msg, [replies.ERROR_TEXT])
             return
         if routed is None:
             return  # 未叫它且没有接话/复读:已静默处理
         routed_msg, reply_texts = routed
         self._send_texts(routed_msg, reply_texts)
+
+    @staticmethod
+    def _release_processed(msg_id: str) -> None:
+        """处理失败时撤销幂等标记,避免消息被永久吞掉。"""
+        if not msg_id:
+            return
+        try:
+            with session_scope() as s:
+                s.execute(delete(ProcessedMsg).where(ProcessedMsg.msg_id == msg_id))
+        except Exception:  # noqa: BLE001
+            logger.warning("释放幂等标记失败 msg_id=%s", msg_id, exc_info=True)
 
     def _prepare(
         self, msg: IncomingMessage
@@ -226,6 +259,7 @@ class Bot:
             and msg.is_group
             and msg.channel == "wechat4"
             and msg.sender_id
+            and msg.sender_id != "未知"
             and not messages[0].lstrip().startswith("@")
         ):
             messages[0] = f"@{msg.sender_id} {messages[0]}"

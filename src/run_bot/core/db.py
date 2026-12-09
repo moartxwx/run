@@ -6,7 +6,7 @@ import logging
 from contextlib import contextmanager
 from typing import Iterator
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -23,16 +23,43 @@ _engine = None
 _session_factory = None
 
 
+def _create_sqlite_engine(url: str):
+    """SQLite 引擎:内存库共享连接,文件库用连接池 + WAL。
+
+    StaticPool 会让所有线程共用同一条连接,只适合测试用的内存库;
+    文件库如果也用它,多线程并发写会事务交错。文件库改用默认连接池,
+    并开启 WAL 与 busy_timeout,允许读写并发、写锁等待。
+    """
+    if ":memory:" in url:
+        return create_engine(
+            url,
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+
+    engine = create_engine(
+        url,
+        connect_args={"check_same_thread": False, "timeout": 15},
+    )
+
+    @event.listens_for(engine, "connect")
+    def _set_sqlite_pragmas(dbapi_connection, _record) -> None:  # noqa: ANN001
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA busy_timeout=15000")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+        finally:
+            cursor.close()
+
+    return engine
+
+
 def get_engine():
     global _engine
     if _engine is None:
         if settings.database_url.startswith("sqlite"):
-            # 内存库用 StaticPool 让所有连接共享同一份数据(测试场景)
-            _engine = create_engine(
-                settings.database_url,
-                connect_args={"check_same_thread": False},
-                poolclass=StaticPool,
-            )
+            _engine = _create_sqlite_engine(settings.database_url)
         else:
             _engine = create_engine(
                 settings.database_url,
@@ -80,4 +107,19 @@ def init_db() -> None:
             os.makedirs(parent, exist_ok=True)
 
     Base.metadata.create_all(get_engine())
+    _ensure_columns(get_engine())
     logger.info("数据库表结构已就绪")
+
+
+def _ensure_columns(engine) -> None:
+    """轻量迁移:create_all 不会给已有表加列,这里补齐新增列。"""
+    inspector = inspect(engine)
+    if "groups" not in inspector.get_table_names():
+        return
+    columns = {column["name"] for column in inspector.get_columns("groups")}
+    if "is_virtual" not in columns:
+        with engine.begin() as conn:
+            conn.execute(
+                text("ALTER TABLE groups ADD COLUMN is_virtual BOOLEAN NOT NULL DEFAULT 0")
+            )
+        logger.info("groups 表已补充 is_virtual 列")

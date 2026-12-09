@@ -66,6 +66,7 @@ python scripts/show_recorder_log.py --events 50 --audits 20
 | `REPLY_SEGMENT_INTERVAL_MS` | 1200 | 多条之间的最小发送间隔 |
 | `REPLY_SIMULATE_TYPING` | false | 模拟打字延时(按字数停顿) |
 | `SEND_MAX_ATTEMPTS` | 3 | 发送失败自动重试次数(含第一次) |
+| `MESSAGE_MAX_ATTEMPTS` / `MESSAGE_RETRY_BACKOFF_MS` | 3 / 1000 | 消息处理失败整轮重试;用尽后释放幂等标记并回复兜底提示 |
 
 > 发送重试对 `wecom` / `wechat` 通道生效;`wechat4` 为截图 RPA 通道,发送是排队异步执行的,重试只能覆盖入队失败。
 
@@ -111,6 +112,9 @@ python scripts/show_chime_prompt.py                                        # 预
 `CHANNEL=wechat4` 时默认开启 `WECHAT4_HUMAN_OPS=true`:回复不再直接粘贴「@名字」,
 而是全屏识别微信窗口 → 定位发送人头像 → 右击头像 → 选「@」→ 输入正文 → 回车。
 认不出头像/菜单时自动回退到原来的纯文本前缀发送。
+
+> 如果觉得回复慢,在 `.env` 设 `WECHAT4_HUMAN_OPS=false`:改为直接发送「@名字 内容」纯文本,
+> 省掉头像定位、右键菜单、输入框等多轮 OCR,通常快 3~5 秒;代价是对方收不到真正的 @ 通知。
 
 先用演示脚本在**自己的终端**里验证(默认干跑,不发送):
 

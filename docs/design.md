@@ -118,7 +118,7 @@
 ### 4.1 数据库设计
 
 ```
-groups    (id PK, chat_id UQ, name, created_at)
+groups    (id PK, chat_id UQ, name, is_virtual, created_at)  -- is_virtual=私聊虚拟群,定时汇总不推
 members   (id PK, user_id UQ, name, avatar, created_at, updated_at)
 checkins  (id PK, member_id FK, group_id FK, source ENUM(text,image),
            msg_id UQ,            -- 回调幂等去重

@@ -89,7 +89,13 @@ class ReportScheduler:
                 s.add(g)
                 s.flush()
             return [(g.id, g.chat_id)]
-        return [(g.id, g.chat_id) for g in s.execute(select(Group)).scalars()]
+        # 私聊虚拟群(is_virtual=True)不推送群汇总
+        return [
+            (g.id, g.chat_id)
+            for g in s.execute(
+                select(Group).where(Group.is_virtual.is_(False))
+            ).scalars()
+        ]
 
     def _send(self, chat_id: str, text: str) -> None:
         try:

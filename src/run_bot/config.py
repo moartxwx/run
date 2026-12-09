@@ -90,6 +90,9 @@ class Settings(BaseSettings):
     reply_simulate_typing: bool = False      # 连发多条时按下一条的字数停顿
     send_max_attempts: int = 3               # 发送失败自动重试上限(含第一次)
     send_retry_backoff_ms: int = 500         # 两次发送尝试之间的间隔(毫秒)
+    # 消息处理失败(LLM/数据库异常):整轮重试与兜底提示
+    message_max_attempts: int = 3            # 处理重试上限(含第一次)
+    message_retry_backoff_ms: int = 1000     # 两次处理尝试之间的间隔(毫秒)
 
     # ---- 群聊行为:触发 / 接话 / 随机复读(参考 Diana 第 1~3 节,默认全关) ----
     # 触发词:多个用空格、顿号、逗号、分号分隔;含空格的短语用双引号包住

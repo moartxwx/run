@@ -190,7 +190,7 @@ class CheckInService:
 
         chat_id = group_chat_id or sender_id
         with session_scope() as s:
-            group_id = self.ensure_group(s, chat_id)
+            group_id = self.ensure_group(s, chat_id, is_group=bool(group_chat_id))
             member = self.ensure_member(s, sender_id, group_chat_id)
             record = self._latest_checkin(s, member.id, group_id, target)
             if record is None:
@@ -269,7 +269,7 @@ class CheckInService:
         target = _parse_target_date(text)
         chat_id = group_chat_id or sender_id
         with session_scope() as s:
-            group_id = self.ensure_group(s, chat_id)
+            group_id = self.ensure_group(s, chat_id, is_group=bool(group_chat_id))
             member = self.ensure_member(s, sender_id, group_chat_id)
             record = self._latest_checkin(s, member.id, group_id, target)
             if record is None:
@@ -344,7 +344,7 @@ class CheckInService:
         month_total = (0, 0.0)
         analysis = ""
         with session_scope() as s:
-            group_id = self.ensure_group(s, chat_id)
+            group_id = self.ensure_group(s, chat_id, is_group=bool(group_chat_id))
             member = self.ensure_member(s, sender_id, group_chat_id)
             record = CheckIn(
                 member_id=member.id,
@@ -430,14 +430,18 @@ class CheckInService:
 
     # ---------- 成员 / 群 ----------
 
-    def ensure_group(self, s, chat_id: str) -> int:
-        """返回 group_id(调用方保证 chat_id 非空)。"""
+    def ensure_group(self, s, chat_id: str, is_group: bool = True) -> int:
+        """返回 group_id;is_group=False 表示私聊虚拟群(定时汇总不推送)。"""
+        virtual = not is_group
         group = s.execute(select(Group).where(Group.chat_id == chat_id)).scalar_one_or_none()
         if group is None:
             name = self.channel.get_group_name(chat_id) if self.channel else None
-            group = Group(chat_id=chat_id, name=name or "")
+            group = Group(chat_id=chat_id, name=name or "", is_virtual=virtual)
             s.add(group)
             s.flush()
+        elif bool(group.is_virtual) != virtual:
+            # 老数据自愈:私聊用过的虚拟群补标记,真实群改回非虚拟
+            group.is_virtual = virtual
         return group.id
 
     def ensure_member(self, s, user_id: str, chat_id: Optional[str] = None) -> Member:
