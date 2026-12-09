@@ -37,7 +37,7 @@ AVATAR_DX = 33
 AVATAR_DY = 13
 MENU_SEARCH_DX = 420
 MENU_SEARCH_DY = 480
-MENU_MAX_DISTANCE = 380
+MENU_MAX_DISTANCE = 300  # 菜单项离右键位置很近;过大可能误点聊天区里的 @
 
 TIMESTAMP_RE = re.compile(r"^\d{1,2}:\d{2}$")
 
@@ -288,27 +288,39 @@ class WeChatWindow:
 
     @contextlib.contextmanager
     def topmost(self) -> Iterator[None]:
-        """操作期间把微信置顶,避免被 VS Code 等窗口挡住全屏识别。"""
+        """操作期间把微信置顶;结束后把焦点还给原来的窗口。
+
+        已经在前面时不再重复 ShowWindow/置顶/切前台,减少微信卡顿。
+        """
         import win32con
         import win32gui
 
         self.ensure()
-        win32gui.ShowWindow(self.hwnd, win32con.SW_RESTORE)
-        win32gui.SetWindowPos(
-            self.hwnd, win32con.HWND_TOPMOST, 0, 0, 0, 0,
-            win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_SHOWWINDOW,
-        )
-        self.channel._force_foreground(self.hwnd)
+        prev = win32gui.GetForegroundWindow()
+        already = prev == self.hwnd
+        if not already:
+            win32gui.ShowWindow(self.hwnd, win32con.SW_RESTORE)
+            win32gui.SetWindowPos(
+                self.hwnd, win32con.HWND_TOPMOST, 0, 0, 0, 0,
+                win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_SHOWWINDOW,
+            )
+            self.channel._force_foreground(self.hwnd)
         try:
             yield
         finally:
-            try:
-                win32gui.SetWindowPos(
-                    self.hwnd, win32con.HWND_NOTOPMOST, 0, 0, 0, 0,
-                    win32con.SWP_NOMOVE | win32con.SWP_NOSIZE,
-                )
-            except Exception:  # noqa: BLE001
-                pass
+            if not already:
+                try:
+                    win32gui.SetWindowPos(
+                        self.hwnd, win32con.HWND_NOTOPMOST, 0, 0, 0, 0,
+                        win32con.SWP_NOMOVE | win32con.SWP_NOSIZE,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+                if prev and prev != self.hwnd and win32gui.IsWindow(prev):
+                    try:
+                        win32gui.SetForegroundWindow(prev)
+                    except Exception:  # noqa: BLE001
+                        pass
 
     def post_click(
         self, screen_point: tuple[int, int], right: bool = False, hwnd: int = 0
@@ -479,9 +491,11 @@ class ContextMenu:
                 None,
             )
             if pait is not None:
+                # “拍一拍”上一行不一定是 @,必须验证;点错项会导致输入框没有 @
                 cands = [
                     l for l in lines
                     if pait.y - 70 < l.y < pait.y
+                    and l.text.strip().startswith(("@", "＠"))
                 ]
                 if cands:
                     return MenuTarget(item=max(cands, key=lambda l: l.y), hwnd=hwnd)
@@ -500,7 +514,7 @@ class ContextMenu:
         ]
         item = pick_menu_item(
             items, click,
-            lambda t: t.strip().startswith("@") and len(t.strip()) < 40,
+            lambda t: t.strip().startswith(("@", "＠")) and len(t.strip()) < 40,
         )
         return MenuTarget(item=item, hwnd=0) if item else None
 
@@ -648,15 +662,17 @@ class HumanOperator:
                 # 不再向已关闭的菜单窗口补发消息(否则 ScreenToClient 1400)。
                 for _ in range(4):
                     time.sleep(settings.wechat4_mention_delay)
-                    if self._input_has_mention():
+                    if self._input_has_mention(sender):
                         mentioned = True
                         break
                 if mentioned:
                     break
             if not mentioned:
-                logger.warning("点击 @ 后输入框没有出现 @%s,取消发送", sender)
-                self.clear_input()
-                return False
+                # 菜单项已确认是 @,只是输入框 OCR 没认出来。此时继续粘贴发送,
+                # 至少不会因为 OCR 误判把已经插入的 @ 清掉、再退回纯文本。
+                logger.warning(
+                    "未确认输入框出现 @%s,但菜单项已是 @,继续发送", sender
+                )
 
             if not self._paste_and_send(body):
                 return False
@@ -712,5 +728,10 @@ class HumanOperator:
     def _input_has_text(self) -> bool:
         return any("语音输入" not in t for t in self._input_lines())
 
-    def _input_has_mention(self) -> bool:
-        return any("@" in t for t in self._input_lines())
+    def _input_has_mention(self, sender: str = "") -> bool:
+        # @ 提及在输入框里可能被 OCR 读成蓝色卡片,只看到昵称看不到 @;
+        # 两种都算,减少“明明插入成功却被判失败”。
+        return any(
+            "@" in t or (sender and sender in t)
+            for t in self._input_lines()
+        )

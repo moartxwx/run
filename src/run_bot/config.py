@@ -39,9 +39,12 @@ class Settings(BaseSettings):
     wechat4_image_min_h: int = 100       # 图片气泡最小高度
     # 截图通道的图片气泡去重阈值:同一气泡两次裁剪可能差 5~8 位,过严会重复回复
     wechat4_image_dedup_hamming: int = 8
+    # 窗口被最小化/隐藏时是否强制恢复。默认关:强行拉起窗口会抢焦点、导致微信卡顿;
+    # 截图通道只需要窗口保持打开,可以被其他窗口遮挡(WGC 仍能截到)。
+    wechat4_auto_restore: bool = False
     # 人类化操作:右击发送人头像 -> 选「@」 -> 输入 -> 发送;失败自动回退纯文本
     wechat4_human_ops: bool = True
-    wechat4_menu_delay: float = 0.35     # 右击头像后等菜单弹出
+    wechat4_menu_delay: float = 0.5      # 右击头像后等菜单弹出(过短会点到动画中的菜单)
     wechat4_chat_delay: float = 0.6      # 点会话后等聊天加载
     wechat4_mention_delay: float = 0.3   # 点「@」后等输入框插入
     wechat4_group_check_seconds: float = 15.0  # 当前聊天不是目标群时,多久重试切回

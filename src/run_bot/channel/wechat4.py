@@ -448,6 +448,7 @@ class Wechat4Channel:
         self._image_baseline_done = False
         self._last_frame = None
         self._crop_box = (0, 0, 0, 0)
+        self._last_error_log = 0.0
         self._ocr = None
         # OCR 推理不是线程安全的:监听线程和发送线程共用一把锁
         self._ocr_lock = threading.Lock()
@@ -533,7 +534,9 @@ class Wechat4Channel:
 
         ctx = self._reply_context
         mention, body = split_mention(text, ctx.sender if ctx else "")
-        near_y = ctx.line.y if ctx and ctx.sender == mention else None
+        # cmd.line.y 是截图裁剪坐标,与 ChatView 的屏幕坐标不一致,
+        # 传下去会把“最近消息”选错;不传,让锚点按头像/最底部消息选。
+        near_y = None
         avatar_hist = ctx.avatar_hist if ctx else None
         self._ensure_send_thread()
         self._send_queue.put((mention, body, near_y, text, avatar_hist))
@@ -810,7 +813,10 @@ class Wechat4Channel:
                 # 图片消息不需要 @:检测聊天区里的图片气泡
                 self._process_images(lines, width, height, now)
             except Exception:
-                logger.exception("wechat4 轮询异常")
+                now = time.time()
+                if now - self._last_error_log >= 30:
+                    logger.exception("wechat4 轮询异常")
+                    self._last_error_log = now
             elapsed = time.time() - started
             time.sleep(max(0.2, self._poll - elapsed))
 
@@ -1181,7 +1187,8 @@ class Wechat4Channel:
             cursor_capture=False,
             draw_border=False,
             window_hwnd=hwnd,
-            minimum_update_interval=200,
+            # 轮询间隔 1.5s,2fps 足够;降低捕获频率减少对微信渲染的负担
+            minimum_update_interval=500,
         )
 
         @cap.event
@@ -1223,7 +1230,14 @@ class Wechat4Channel:
             # WGC 对最小化/隐藏到托盘的窗口没有帧,自动恢复并重建会话
             restored = False
             if win32gui.IsIconic(hwnd) or not win32gui.IsWindowVisible(hwnd):
-                logger.info("微信窗口被最小化或隐藏,自动恢复以便截图")
+                if not settings.wechat4_auto_restore:
+                    # 不强行拉起窗口:抢焦点会让微信卡顿,反而识别不出来。
+                    # 用户只需保持微信打开,窗口可以被其他程序遮挡。
+                    raise RuntimeError(
+                        "微信窗口被最小化/隐藏;截图通道需要窗口保持打开"
+                        "(可以被其他窗口遮挡),已按配置不自动恢复"
+                    )
+                logger.info("微信窗口被最小化或隐藏,按配置自动恢复")
                 win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
                 time.sleep(0.6)
                 restored = True
@@ -1257,19 +1271,20 @@ class Wechat4Channel:
     # ---------- 模拟键鼠发送 ----------
 
     def _force_foreground(self, hwnd: int) -> bool:
-        """尽量把微信切到前台(处理 Windows 前台锁)。"""
+        """尽量把微信切到前台(处理 Windows 前台锁)。
+
+        已经在前面就直接返回;不再设置 HWND_TOPMOST——之前成功后没复位,
+        微信会长期盖在其他窗口上,加剧焦点争抢和卡顿。
+        """
         import win32con
         import win32gui
 
+        if win32gui.GetForegroundWindow() == hwnd:
+            return True
         user32 = ctypes.windll.user32
         for _ in range(3):
             try:
                 win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-                # 临时置顶,确保不被 VS Code 等窗口盖住
-                win32gui.SetWindowPos(
-                    hwnd, win32con.HWND_TOPMOST, 0, 0, 0, 0,
-                    win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_SHOWWINDOW,
-                )
                 win32gui.BringWindowToTop(hwnd)
                 fg = win32gui.GetForegroundWindow()
                 fg_thread = user32.GetWindowThreadProcessId(fg, None)
@@ -1285,13 +1300,6 @@ class Wechat4Channel:
             time.sleep(0.4)
             if win32gui.GetForegroundWindow() == hwnd:
                 return True
-        try:
-            win32gui.SetWindowPos(
-                hwnd, win32con.HWND_NOTOPMOST, 0, 0, 0, 0,
-                win32con.SWP_NOMOVE | win32con.SWP_NOSIZE,
-            )
-        except Exception:
-            pass
         return win32gui.GetForegroundWindow() == hwnd
 
     def _send_via_keyboard(self, text: str) -> None:

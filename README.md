@@ -129,6 +129,8 @@ WECHAT4_AT_ONLY=true
 WECHAT4_HUMAN_OPS=true
 # 同一图片气泡两次裁剪的 dHash 容忍度(1~64);太小会把一张图回两次
 WECHAT4_IMAGE_DEDUP_HAMMING=8
+# 窗口最小化/隐藏时是否强制恢复;默认 false,避免抢焦点导致微信卡顿
+WECHAT4_AUTO_RESTORE=false
 ```
 
 ```bash
@@ -136,7 +138,8 @@ pip install -r requirements-wechat4.txt -i https://pypi.tuna.tsinghua.edu.cn/sim
 ```
 
 运行期间保持 PC 微信登录、目标群聊天窗口打开。截图通道使用常驻的 Windows Graphics Capture,
-窗口被其他窗口遮挡也可以;最小化/隐藏到托盘时会自动恢复。群消息默认必须 @机器人(或 `TRIGGER_WORDS`)，
+窗口被其他窗口遮挡也可以;但**不要最小化或隐藏到托盘**——默认不会强行拉起窗口(抢焦点会让微信卡顿),
+只在日志里提示。确实需要自动恢复时设 `WECHAT4_AUTO_RESTORE=true`。群消息默认必须 @机器人(或 `TRIGGER_WORDS`),
 图片打卡不需要 @。
 
 先用演示脚本在**自己的终端**里验证(默认干跑,不发送):

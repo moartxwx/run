@@ -43,6 +43,22 @@ logging.basicConfig(
 )
 logger = logging.getLogger("run_bot")
 
+
+def _log_uncaught(exc_type, exc, tb) -> None:
+    logger.critical("未捕获异常", exc_info=(exc_type, exc, tb))
+
+
+def _log_thread_uncaught(args) -> None:
+    thread = getattr(args, "thread", None)
+    logger.critical(
+        "线程未捕获异常 %s", getattr(thread, "name", "?"),
+        exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
+    )
+
+
+sys.excepthook = _log_uncaught
+threading.excepthook = _log_thread_uncaught
+
 # 控制台之外再写一份轮转日志,便于事后查看机器人操作记录
 if settings.log_file:
     from logging.handlers import RotatingFileHandler
