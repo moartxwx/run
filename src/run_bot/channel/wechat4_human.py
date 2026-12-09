@@ -122,6 +122,32 @@ def _is_sender_name(
     return _message_line_below(lines, index) is not None
 
 
+def _avatar_similarity(screen, cx: int, cy: int, expected) -> float:
+    """屏幕头像与解析时头像直方图的相似度;不同对象返回低分。"""
+    import cv2
+    import numpy as np
+
+    h, w = screen.shape[:2]
+    x1, y1 = max(0, cx - 20), max(0, cy - 20)
+    x2, y2 = min(w, cx + 20), min(h, cy + 20)
+    if x2 - x1 < 16 or y2 - y1 < 16:
+        return 0.0
+    try:
+        crop = screen[y1:y2, x1:x2]
+        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        hist = cv2.calcHist([hsv], [0, 1], None, [12, 8], [0, 180, 0, 256])
+        cv2.normalize(hist, hist)
+        a = np.asarray(expected, dtype=np.float64)
+        b = hist.flatten().astype(np.float64)
+        a -= a.mean()
+        b -= b.mean()
+        denom = float(np.linalg.norm(a) * np.linalg.norm(b)) or 1.0
+        return float(a.dot(b) / denom)
+    except Exception:  # noqa: BLE001
+        logger.debug("头像相似度计算失败", exc_info=True)
+        return 0.0
+
+
 def pick_sender_anchor(
     lines: Sequence[OcrLine],
     chat_rect: tuple[int, int, int, int],
@@ -130,33 +156,48 @@ def pick_sender_anchor(
     avatar_dx: int = AVATAR_DX,
     avatar_dy: int = AVATAR_DY,
 ) -> Optional[SenderAnchor]:
-    """在屏幕坐标 OCR 结果里找 sender 最近一条可回复消息的头像。"""
+    """在屏幕坐标 OCR 结果里找 sender 最近一条可回复消息的头像。
+
+    精确昵称优先;只有昵称长度 >=2 时才允许子串兜底。
+    这样 "6" 不会匹配到 "671",不同成员不会被合并。
+    """
     sender = (sender or "").strip()
     if not sender:
         return None
     x0, _, x1, _ = chat_rect
     width = x1 - x0
-    best: Optional[SenderAnchor] = None
-    best_score = math.inf
-    for i, line in enumerate(lines):
-        text = line.text.strip()
-        if text != sender and sender not in text:
-            continue
-        if not _is_sender_name(lines, i, x0, width):
-            continue
-        msg = _message_line_below(lines, i)
-        if msg is None:
-            continue
-        score = abs(msg.y - near_y) if near_y is not None else -msg.y
-        if score < best_score:
-            best_score = score
-            best = SenderAnchor(
-                name=sender,
-                name_y=line.y,
-                message_y=msg.y,
-                avatar=(line.x - avatar_dx, line.y + avatar_dy),
-            )
-    return best
+
+    def _search(allow_partial: bool) -> Optional[SenderAnchor]:
+        best: Optional[SenderAnchor] = None
+        best_score = math.inf
+        for i, line in enumerate(lines):
+            text = line.text.strip()
+            if not text:
+                continue
+            exact = text == sender
+            if not exact and not (
+                allow_partial and len(sender) >= 2 and sender in text
+            ):
+                continue
+            if not _is_sender_name(lines, i, x0, width):
+                continue
+            msg = _message_line_below(lines, i)
+            if msg is None:
+                continue
+            score = abs(msg.y - near_y) if near_y is not None else -msg.y
+            if exact:
+                score -= 1_000_000  # 精确昵称优先
+            if score < best_score:
+                best_score = score
+                best = SenderAnchor(
+                    name=text,
+                    name_y=line.y,
+                    message_y=msg.y,
+                    avatar=(line.x - avatar_dx, line.y + avatar_dy),
+                )
+        return best
+
+    return _search(False) or _search(True)
 
 
 def pick_menu_item(
@@ -272,20 +313,33 @@ class WeChatWindow:
     def post_click(
         self, screen_point: tuple[int, int], right: bool = False, hwnd: int = 0
     ) -> None:
-        """窗口消息点击(鼠标注入被拦截时的兜底)。"""
+        """窗口消息点击(鼠标注入被拦截时的兜底)。
+
+        菜单可能是临时窗口,点击前就已关闭;句柄失效时静默放弃,
+        不能把 ScreenToClient 的 1400 异常抛到整个发送流程。
+        """
         import win32api
         import win32gui
 
         target = hwnd or self.hwnd
-        cx, cy = win32gui.ScreenToClient(target, screen_point)
+        if not target or not win32gui.IsWindow(target):
+            return
+        try:
+            cx, cy = win32gui.ScreenToClient(target, screen_point)
+        except Exception:  # noqa: BLE001
+            logger.debug("窗口消息点击失败:句柄已失效 hwnd=%s", target)
+            return
         lp = ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
         down, up, key = (
             (0x0204, 0x0205, 0x0002) if right else (0x0201, 0x0202, 0x0001)
         )
-        win32api.PostMessage(target, 0x0200, 0, lp)
-        win32api.PostMessage(target, down, key, lp)
-        time.sleep(0.06)
-        win32api.PostMessage(target, up, 0, lp)
+        try:
+            win32api.PostMessage(target, 0x0200, 0, lp)
+            win32api.PostMessage(target, down, key, lp)
+            time.sleep(0.06)
+            win32api.PostMessage(target, up, 0, lp)
+        except Exception:  # noqa: BLE001
+            logger.debug("窗口消息点击失败 hwnd=%s", target, exc_info=True)
 
 
 class ChatView:
@@ -296,10 +350,12 @@ class ChatView:
         self.lines: list[OcrLine] = []
         self.chat_rect = (0, 0, 0, 0)
         self.window_rect = (0, 0, 0, 0)
+        self.screen = None
 
     def refresh(self) -> "ChatView":
         self.window_rect = self.window.rect()
         screen = self.window.screen()
+        self.screen = screen
         x0, y0, x1, y1 = _rect_from_ratios(self.window_rect, CHAT_RATIOS)
         self.chat_rect = (x0, y0, x1, y1)
         crop = screen[y0:y1, x0:x1]
@@ -461,7 +517,13 @@ class HumanOperator:
 
     # ---------- 回复 ----------
 
-    def send_reply(self, sender: str, body: str, near_y: Optional[int] = None) -> bool:
+    def send_reply(
+        self,
+        sender: str,
+        body: str,
+        near_y: Optional[int] = None,
+        expected_hist: Optional[tuple[float, ...]] = None,
+    ) -> bool:
         if not sender:
             return False
         import pyautogui
@@ -497,7 +559,21 @@ class HumanOperator:
                     logger.info("第 %d 次未找到发送人「%s」", attempt + 1, sender)
                     time.sleep(0.2)
                     continue
-                logger.info("人类化回复: sender=%s avatar=%s", sender, anchor.avatar)
+                # 昵称可能重名/读错,再用头像直方图核对一次锚点
+                if expected_hist is not None and view.screen is not None:
+                    sim = _avatar_similarity(
+                        view.screen, anchor.avatar[0], anchor.avatar[1], expected_hist
+                    )
+                    if sim < 0.95:
+                        logger.warning(
+                            "锚点头像不匹配(%.2f),可能找错人,跳过 name=%s",
+                            sim, anchor.name,
+                        )
+                        continue
+                logger.info(
+                    "人类化回复: 请求=%s 匹配=%s avatar=%s",
+                    sender, anchor.name, anchor.avatar,
+                )
                 pyautogui.rightClick(*anchor.avatar)
                 time.sleep(settings.wechat4_menu_delay)
                 target = self.menu.locate(anchor.avatar)
@@ -516,12 +592,15 @@ class HumanOperator:
 
             item = target.item
             pyautogui.click(item.cx, item.cy)
-            time.sleep(settings.wechat4_mention_delay)
-            if not self._input_has_mention():
-                if target.hwnd:
-                    self.window.post_click((item.cx, item.cy), hwnd=target.hwnd)
-                    time.sleep(settings.wechat4_mention_delay)
-            if not self._input_has_mention():
+            # 菜单是临时窗口,点击后句柄会失效;只重试输入框 OCR,
+            # 不再向已关闭的菜单窗口补发消息(否则 ScreenToClient 1400)。
+            mentioned = False
+            for _ in range(3):
+                time.sleep(settings.wechat4_mention_delay)
+                if self._input_has_mention():
+                    mentioned = True
+                    break
+            if not mentioned:
                 logger.warning("点击 @ 后输入框没有出现 @%s,取消发送", sender)
                 self.clear_input()
                 return False

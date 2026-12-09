@@ -57,6 +57,52 @@ def test_pick_sender_anchor_with_timestamp_between():
     assert anchor.message_y == 187
 
 
+def test_short_name_does_not_match_longer_name():
+    """请求 6 时不能匹配到 671 的头像;6 和 671 是不同的人。"""
+    lines = [
+        _line(67, 60, "671"),
+        _line(79, 90, "消息一"),
+        _line(67, 160, "6"),
+        _line(79, 190, "消息二"),
+    ]
+    anchor = pick_sender_anchor(lines, (0, 0, 582, 543), "6", near_y=190)
+    assert anchor is not None
+    assert anchor.name == "6"
+    assert anchor.message_y == 190
+
+    only_671 = [_line(67, 60, "671"), _line(79, 90, "消息")]
+    assert pick_sender_anchor(only_671, (0, 0, 582, 543), "6") is None
+
+
+def test_longer_name_partial_fallback():
+    lines = [
+        _line(67, 60, "AAA一级证批发谢总"),
+        _line(79, 90, "消息"),
+    ]
+    anchor = pick_sender_anchor(lines, (0, 0, 582, 543), "谢总")
+    assert anchor is not None
+    assert anchor.name == "AAA一级证批发谢总"
+
+
+def test_avatar_similarity_same_and_different():
+    import cv2
+    import numpy as np
+
+    from run_bot.channel.wechat4_human import _avatar_similarity
+
+    screen = np.zeros((120, 120, 3), dtype=np.uint8)
+    screen[40:80, 40:80] = (0, 0, 200)
+    hsv = cv2.cvtColor(screen[40:80, 40:80], cv2.COLOR_BGR2HSV)
+    hist = cv2.calcHist([hsv], [0, 1], None, [12, 8], [0, 180, 0, 256])
+    cv2.normalize(hist, hist)
+    expected = tuple(float(v) for v in hist.flatten())
+    assert _avatar_similarity(screen, 60, 60, expected) > 0.99
+
+    other = np.zeros((120, 120, 3), dtype=np.uint8)
+    other[40:80, 40:80] = (200, 0, 0)
+    assert _avatar_similarity(other, 60, 60, expected) < 0.8
+
+
 def test_pick_menu_item_chooses_nearest_match():
     near = _line(846, 644, "@张三", w=152, h=16)
     far = _line(1200, 1200, "@远处的人", w=100, h=16)

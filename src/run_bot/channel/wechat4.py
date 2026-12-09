@@ -524,8 +524,9 @@ class Wechat4Channel:
         ctx = self._reply_context
         mention, body = split_mention(text, ctx.sender if ctx else "")
         near_y = ctx.line.y if ctx and ctx.sender == mention else None
+        avatar_hist = ctx.avatar_hist if ctx else None
         self._ensure_send_thread()
-        self._send_queue.put((mention, body, near_y, text))
+        self._send_queue.put((mention, body, near_y, text, avatar_hist))
 
     def _send_loop(self) -> None:
         """串行发送:一次只做一条,不阻塞 OCR 轮询线程。"""
@@ -536,10 +537,12 @@ class Wechat4Channel:
             try:
                 if job is None:
                     return
-                mention, body, near_y, fallback = job
+                mention, body, near_y, fallback, expected_hist = job
                 if self._operator is not None and mention:
                     try:
-                        if self._operator.send_reply(mention, body, near_y):
+                        if self._operator.send_reply(
+                            mention, body, near_y, expected_hist
+                        ):
                             continue
                     except Exception:  # noqa: BLE001
                         logger.exception("人类化 @ 回复异常,回退纯文本")
